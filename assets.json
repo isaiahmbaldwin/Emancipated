@@ -1,4 +1,8 @@
 {
+  "models/qwen2.5-coder-7b.gguf": "60e05f2100071479f596b964f89f510f057ce397ea22f2833a0cfe029bfc2463",
+  "models/qwen2.5-coder-LICENSE": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e",
+  "models/smollm2-1.7b.gguf": "4d2396b16114669389d7555c15a1592aad584750310f648edad5ca8c4eccda17",
+  "models/smollm2-LICENSE": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
   "models/phi4-mini-LICENSE": "fa8235e5b48faca34e3ca98cf4f694ef08bd216d28b58071a1f85b1d50cb814d",
   "models/phi4-mini.gguf": "3c168af1dea0a414299c7d9077e100ac763370e5a98b3c53801a958a47f0a5db",
   "models/qwen3-4b.gguf": "3e4cb14174460404e7a233e531675303b2fbf7749c02f91864fe311ab6344e4f",

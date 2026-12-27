@@ -1,6 +1,6 @@
 [package]
 name = "emancipated"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 
 [dependencies]
@@ -8,8 +8,9 @@ eframe = { version = "0.33.3", default-features = false, features = ["default_fo
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zeroize = "1"
+sha2 = "0.11"
 raw-window-handle = "0.6"
-windows-sys = { version="0.61", features=["Win32_Foundation","Win32_Security_Cryptography","Win32_System_LibraryLoader","Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version="0.61", features=["Win32_Foundation","Win32_Security_Cryptography","Win32_System_LibraryLoader","Win32_UI_WindowsAndMessaging","Win32_UI_Controls_Dialogs","Win32_Storage_FileSystem","Win32_Graphics_Dwm"] }
 
 [build-dependencies]
 cc = "1"

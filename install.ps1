@@ -14,7 +14,11 @@ if ($Prepared) {
 if ($LASTEXITCODE -ne 0) {throw "Rust build failed"}
 $dest=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Emancipated'
 $exe=Join-Path $dest 'Emancipated.exe'
-if (Get-Process -Name 'Emancipated' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {throw "Close Emancipated first."}
+if (Get-Process -Name 'Emancipated' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {
+    # Preserve any private session running in the previous release.
+    $exe=Join-Path $dest 'Emancipated-1.1.exe'
+}
+if (Get-Process -Name 'Emancipated-1.1' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {throw "Close the updated build before reinstalling."}
 foreach ($dir in 'runtime','models') { [void](New-Item -ItemType Directory -Force -Path (Join-Path $dest $dir)) }
 foreach ($asset in $assets) {
     $file=$asset.Name
@@ -31,8 +35,10 @@ foreach ($asset in $assets) {
             continue
         } catch { Write-Output "Using independent file copy for $file" }
     }
+    if ((Test-Path -LiteralPath $target) -and (Get-FileHash -LiteralPath $target).Hash -eq $asset.Value) {continue}
     Copy-Item -LiteralPath $file -Destination $target -Force
 }
+Copy-Item -LiteralPath 'fonts/inter-OFL.txt','fonts/archivo-OFL.txt' -Destination $dest -Force
 Copy-Item -LiteralPath 'target\release\emancipated.exe' -Destination $exe -Force
 $shell=New-Object -ComObject WScript.Shell
 foreach ($folder in 'DesktopDirectory','Programs') {

@@ -1,3 +1,4 @@
+param([switch]$ModelsOnly)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 foreach ($dir in 'packages','models','runtime','native\include') { [void](New-Item -Force -ItemType Directory $dir) }
@@ -11,6 +12,7 @@ function Get-VerifiedFile($path,$hash,$url) {
     Write-Output "Verified $path"
 }
 $assets = (Get-Content -Raw assets.json | ConvertFrom-Json).PSObject.Properties
+if (!$ModelsOnly) {
 $tag='b13735'
 $base="https://github.com/ggml-org/llama.cpp/releases/download/$tag"
 Get-VerifiedFile 'packages\llama.zip' 'c281053887c23a52b7b9e6e637b545e6d866de7eebd1f3d1c8ab54eaa9da48ad' "$base/llama-$tag-bin-win-cuda-13.5-x64.zip"
@@ -22,13 +24,20 @@ foreach ($file in 'include/llama.h','ggml/include/ggml.h','ggml/include/ggml-cpu
     curl.exe -fsSL --retry 3 "https://raw.githubusercontent.com/ggml-org/llama.cpp/$tag/$file" -o $dest
     if ($LASTEXITCODE -ne 0) {throw "Missing $file"}
 }
+}
 foreach ($asset in $assets) {
     $path=$asset.Name
     $hash=$asset.Value
     if ($path.StartsWith('models/')) {
         $local="$HOME\.ollama\models\blobs\sha256-$hash"
-        $family=if ($path.StartsWith('models/phi4')) {'phi4-mini'} else {'qwen3'}
+        $family=switch -Wildcard ($path) {
+            'models/phi4-*' { 'phi4-mini' }
+            'models/qwen3-*' { 'qwen3' }
+            'models/qwen2.5-coder-*' { 'qwen2.5-coder' }
+            'models/smollm2-*' { 'smollm2' }
+            default { throw "Unknown model family $path" }
+        }
         if ((Test-Path $local) -and !(Test-Path $path)) {Copy-Item -LiteralPath $local -Destination $path}
         Get-VerifiedFile $path $hash "https://registry.ollama.ai/v2/library/$family/blobs/sha256:$hash"
-    } elseif ((Get-FileHash -LiteralPath $path).Hash -ne $hash) {throw "Invalid asset $path"}
+    } elseif (!$ModelsOnly -and (Get-FileHash -LiteralPath $path).Hash -ne $hash) {throw "Invalid asset $path"}
 }

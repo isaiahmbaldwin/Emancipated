@@ -1,6 +1,9 @@
+#[path = "src/mark.rs"]
+mod mark;
 use std::{env, fs, path::PathBuf};
 fn main() {
     println!("cargo:rerun-if-changed=native");
+    println!("cargo:rerun-if-changed=src/mark.rs");
     cc::Build::new()
         .cpp(true)
         .flag("/std:c++17")
@@ -9,7 +12,7 @@ fn main() {
         .file("native/bridge.cpp")
         .compile("local_inference");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    // A tilted, three-stroke E. Build both the taskbar icon and the window icon.
+    // Build both the taskbar icon and the window icon.
     let mut ico = vec![0, 0, 1, 0, 1, 0, 64, 64, 0, 0, 1, 0, 32, 0];
     for v in [
         40u32 + 64 * 64 * 4 + 512,
@@ -30,18 +33,13 @@ fn main() {
     let mut pixels = Vec::new();
     for y in 0i32..64 {
         for x in 0i32..64 {
-            let dx = (x - 31).abs().saturating_sub(18).max(0);
-            let dy = (y - 31).abs().saturating_sub(18).max(0);
-            let u = x + y / 4 - 8;
-            let color = if dx * dx + dy * dy > 169 {
-                [0u8; 4]
-            } else if (14..22).contains(&y) && (16..49).contains(&u)
-                || (28..36).contains(&y) && (16..42).contains(&u)
-                || (42..50).contains(&y) && (16..49).contains(&u)
-            {
-                [121, 237, 197, 255]
+            let ink = mark::MARK.iter().any(|&(l, t, r, b)| {
+                (12 + l * 4..12 + r * 4).contains(&x) && (12 + t * 4..12 + b * 4).contains(&y)
+            });
+            let color = if ink {
+                [77, 245, 139, 255]
             } else {
-                [17, 34, 32, 255]
+                [18, 19, 22, 255]
             };
             pixels.extend(color);
         }

@@ -1,87 +1,200 @@
 use eframe::egui::*;
-pub const BG: Color32 = Color32::from_rgb(22, 26, 29);
-pub const SIDE: Color32 = Color32::from_rgb(15, 19, 22);
-pub const PANEL: Color32 = Color32::from_rgb(32, 38, 42);
-pub const LINE: Color32 = Color32::from_rgb(52, 61, 66);
-pub const MINT: Color32 = Color32::from_rgb(127, 232, 197);
-pub const LILAC: Color32 = Color32::from_rgb(198, 176, 255);
-pub const TEXT: Color32 = Color32::from_rgb(237, 242, 244);
-pub const DIM: Color32 = Color32::from_rgb(158, 172, 181);
-pub const WARN: Color32 = Color32::from_rgb(255, 170, 148);
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
+};
+
+// Older versions of Windows can ignore the optional caption colors.
+pub fn caption(handle: isize, c: Palette) {
+    for (attr, color) in [
+        (DWMWA_CAPTION_COLOR, c.page),
+        (DWMWA_TEXT_COLOR, c.dim),
+        (DWMWA_BORDER_COLOR, c.edge),
+    ] {
+        let value = u32::from_le_bytes([color.r(), color.g(), color.b(), 0]);
+        unsafe {
+            DwmSetWindowAttribute(handle as _, attr as u32, (&raw const value).cast(), 4);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub page: Color32,
+    pub card: Color32,
+    pub soft: Color32,
+    pub fill: Color32,
+    pub ink: Color32,
+    pub dim: Color32,
+    pub grid: Color32,
+    pub edge: Color32,
+    pub green: Color32,
+    pub pick: Color32,
+    pub down: Color32,
+    pub warn: Color32,
+}
+const fn rgb(n: u32) -> Color32 {
+    Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
+}
+pub fn palette(light: bool) -> Palette {
+    if light {
+        Palette {
+            page: rgb(0xf7f7f5),
+            card: Color32::WHITE,
+            soft: rgb(0xf0f0ed),
+            fill: rgb(0xe2e2de),
+            ink: rgb(0x121316),
+            dim: rgb(0x585a60),
+            grid: rgb(0xe4e4e0),
+            edge: rgb(0xcbcbc6),
+            green: rgb(0x087a35),
+            pick: rgb(0x35e077),
+            down: rgb(0xbf2018),
+            warn: rgb(0xc25a00),
+        }
+    } else {
+        Palette {
+            page: rgb(0x121316),
+            card: rgb(0x17181c),
+            soft: rgb(0x1f2126),
+            fill: rgb(0x2c2e34),
+            ink: rgb(0xf2f1ee),
+            dim: rgb(0xa3a3a7),
+            grid: rgb(0x26282d),
+            edge: rgb(0x383a41),
+            green: rgb(0x4df58b),
+            pick: rgb(0x4df58b),
+            down: rgb(0xff8078),
+            warn: rgb(0xffb454),
+        }
+    }
+}
 pub fn text(t: impl Into<String>, size: f32, color: Color32) -> RichText {
     RichText::new(t).size(size).color(color)
 }
-pub fn setup(ctx: &Context) {
-    let mut f = FontDefinitions::default();
-    for (name, file) in [
-        ("symbols", "seguisym"),
-        ("normal", "segoeui"),
-        ("semibold", "seguisb"),
-    ] {
-        if let Ok(bytes) = std::fs::read(format!("C:/Windows/Fonts/{file}.ttf")) {
-            f.font_data
-                .insert(name.into(), FontData::from_owned(bytes).into());
-            if name == "semibold" {
-                let mut fonts = f.families[&FontFamily::Proportional].clone();
-                fonts.insert(0, name.into());
-                f.families.insert(FontFamily::Name("title".into()), fonts);
-            } else {
-                f.families
-                    .get_mut(&FontFamily::Proportional)
-                    .unwrap()
-                    .insert(0, name.into());
-            }
-        }
-    }
-    if !f.families.contains_key(&FontFamily::Name("title".into())) {
-        f.families.insert(
-            FontFamily::Name("title".into()),
-            f.families[&FontFamily::Proportional].clone(),
-        );
-    }
-    ctx.set_fonts(f);
-    let mut s = Style {
-        visuals: Visuals::dark(),
-        ..Default::default()
-    };
-
-    s.visuals.panel_fill = BG;
-    s.visuals.window_fill = PANEL;
-    s.visuals.override_text_color = Some(TEXT);
-    s.visuals.extreme_bg_color = SIDE;
-    s.visuals.selection.bg_fill = Color32::from_rgb(27, 98, 80);
-    s.visuals.selection.stroke = Stroke::new(1.0_f32, MINT);
-    s.visuals.widgets.inactive.weak_bg_fill = PANEL;
-    s.visuals.widgets.hovered.weak_bg_fill = LINE;
-    s.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-    s.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-    s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
-    s.spacing.button_padding = vec2(10., 6.);
-    s.spacing.item_spacing = vec2(8., 6.);
-    s.text_styles
-        .insert(TextStyle::Body, FontId::proportional(16.));
-    s.text_styles
-        .insert(TextStyle::Button, FontId::proportional(15.));
-    s.text_styles
-        .insert(TextStyle::Monospace, FontId::monospace(14.));
-    ctx.set_style(s);
+pub fn mono(size: f32) -> FontId {
+    FontId::monospace(size)
 }
 pub fn title(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("title".into()))
 }
-pub fn logo(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let k = size / 32.;
-    for (y, len) in [(-10., 25.), (0., 19.), (10., 25.)] {
-        let x = -12. - y * 0.25;
-        let pts = [
-            (x + 1.5, y - 3.),
-            (x + len + 1.5, y - 3.),
-            (x + len, y + 3.),
-            (x, y + 3.),
-        ]
-        .map(|(u, v)| c + vec2(u * k, v * k));
-        p.add(Shape::convex_polygon(pts.to_vec(), color, Stroke::NONE));
+
+pub fn setup(ctx: &Context) {
+    let mut f = FontDefinitions::default();
+    let normal = FontFamily::Proportional;
+    let terminal = FontFamily::Monospace;
+    for (family, name, file) in [
+        (&normal, "symbol", "seguisym"),
+        (&terminal, "terminal", "CascadiaMono"),
+    ] {
+        if let Ok(bytes) = std::fs::read(format!("C:/Windows/Fonts/{file}.ttf")) {
+            f.font_data
+                .insert(name.into(), FontData::from_owned(bytes).into());
+            f.families.get_mut(family).unwrap().insert(0, name.into());
+        }
     }
+    f.font_data.insert(
+        "Inter".into(),
+        FontData::from_static(include_bytes!("../fonts/inter.ttf")).into(),
+    );
+    f.font_data.insert(
+        "Archivo".into(),
+        FontData::from_static(include_bytes!("../fonts/archivo.ttf")).into(),
+    );
+    f.families
+        .get_mut(&normal)
+        .unwrap()
+        .insert(0, "Inter".into());
+    let mut heading = f.families[&normal].clone();
+    heading.insert(0, "Archivo".into());
+    f.families.insert(FontFamily::Name("title".into()), heading);
+    ctx.set_fonts(f);
+}
+pub fn apply_theme(ctx: &Context, light: bool) {
+    let c = palette(light);
+    ctx.send_viewport_cmd(ViewportCommand::SetTheme(if light {
+        SystemTheme::Light
+    } else {
+        SystemTheme::Dark
+    }));
+    let mut s = Style {
+        visuals: if light {
+            Visuals::light()
+        } else {
+            Visuals::dark()
+        },
+        ..Default::default()
+    };
+    let v = &mut s.visuals;
+    v.window_corner_radius = CornerRadius::ZERO;
+    v.menu_corner_radius = CornerRadius::ZERO;
+    v.panel_fill = c.page;
+    v.window_fill = c.card;
+    v.extreme_bg_color = c.page;
+    v.override_text_color = Some(c.ink);
+    v.selection.bg_fill = c.green.gamma_multiply(0.27);
+    v.selection.stroke = Stroke::new(1.0_f32, c.green);
+    v.window_stroke = Stroke::new(1.0_f32, c.edge);
+    let w = &mut v.widgets;
+    for b in [
+        &mut w.noninteractive,
+        &mut w.inactive,
+        &mut w.active,
+        &mut w.hovered,
+        &mut w.open,
+    ] {
+        b.corner_radius = CornerRadius::ZERO;
+        b.expansion = 0.;
+        b.weak_bg_fill = c.card;
+        b.bg_fill = c.fill;
+        b.bg_stroke = Stroke::new(1.0_f32, c.edge);
+        b.fg_stroke = Stroke::new(1.0_f32, c.ink);
+    }
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, c.green);
+    w.hovered.weak_bg_fill = c.soft;
+    s.spacing.button_padding = vec2(14., 9.);
+    s.spacing.item_spacing = vec2(8., 8.);
+    s.text_styles
+        .insert(TextStyle::Body, FontId::proportional(15.));
+    s.text_styles.insert(TextStyle::Button, mono(12.5));
+    s.text_styles.insert(TextStyle::Monospace, mono(14.));
+    ctx.set_style(s);
+}
+pub fn glow(p: &Painter, c: Pos2, r: f32, color: Color32) {
+    for i in (1..=16).rev() {
+        let radius = r * i as f32 / 16.;
+        p.circle_filled(
+            c,
+            radius,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (18 - i) / 3),
+        );
+    }
+}
+pub fn logo(p: &Painter, c: Pos2, size: f32, color: Color32) {
+    for (l, t, r, b) in crate::mark::MARK {
+        let k = size / 10.;
+        let point = |x: i32, y: i32| c + vec2((x - 5) as f32 * k, (y - 5) as f32 * k);
+        p.rect_filled(Rect::from_min_max(point(l, t), point(r, b)), 0, color);
+    }
+}
+pub fn outline(p: &Painter, r: Rect, color: Color32) {
+    p.rect_stroke(r, 0, Stroke::new(1.0_f32, color), StrokeKind::Inside);
+}
+pub fn control(ui: &Ui, id: &str, r: Rect, label: &str, c: Palette) -> Response {
+    let a = mouse(ui, id, r);
+    let p = ui.painter();
+    let hover = a.hovered();
+    if hover {
+        p.rect_filled(r, 0, c.soft);
+    }
+    outline(p, r, if hover { c.green } else { c.edge });
+    p.text(
+        r.center(),
+        Align2::CENTER_CENTER,
+        label,
+        mono(12.5),
+        if hover { c.green } else { c.ink },
+    );
+    a
 }
 pub fn box_ui(ui: &mut Ui, id: &str, rect: Rect) -> Ui {
     ui.new_child(
@@ -98,30 +211,7 @@ pub fn mouse(ui: &Ui, id: impl std::hash::Hash, r: Rect) -> Response {
     ui.interact(r, ui.id().with(id), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
 }
-pub fn pill(ui: &Ui, id: &str, r: Rect, label: &str, active: bool, accent: Color32) -> Response {
-    let resp = mouse(ui, id, r);
-    let p = ui.painter();
-    p.rect_filled(
-        r,
-        10,
-        if active {
-            accent
-        } else if resp.hovered() {
-            LINE
-        } else {
-            PANEL
-        },
-    );
-    p.text(
-        r.center(),
-        Align2::CENTER_CENTER,
-        label,
-        title(14.),
-        if active { SIDE } else { TEXT },
-    );
-    resp
-}
-pub fn message(ui: &mut Ui, s: &str) {
+pub fn message(ui: &mut Ui, s: &str, c: Palette) {
     use eframe::egui::text::LayoutJob;
     let mut code = false;
     for part in s.split("```") {
@@ -129,12 +219,12 @@ pub fn message(ui: &mut Ui, s: &str) {
             let snippet = part.trim_matches('\n');
             Frame::new()
                 .inner_margin(14)
-                .fill(SIDE)
-                .corner_radius(9)
+                .fill(c.page)
+                .corner_radius(0)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(
-                        Label::new(RichText::new(snippet).monospace().color(MINT))
+                        Label::new(RichText::new(snippet).monospace().color(c.green))
                             .wrap()
                             .selectable(true),
                     );
@@ -160,16 +250,16 @@ pub fn message(ui: &mut Ui, s: &str) {
                         } else if heading {
                             title(19.)
                         } else if b % 2 == 1 {
-                            title(16.5)
+                            title(15.5)
                         } else {
-                            FontId::proportional(16.5)
+                            FontId::proportional(15.5)
                         };
                         job.append(
                             frag,
                             0.,
                             TextFormat {
                                 font_id,
-                                color: if mono { MINT } else { TEXT },
+                                color: if mono { c.green } else { c.ink },
                                 ..Default::default()
                             },
                         );

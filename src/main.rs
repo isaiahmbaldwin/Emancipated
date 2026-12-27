@@ -1,9 +1,12 @@
 #![windows_subsystem = "windows"]
+mod catalog;
 mod engine;
+mod mark;
+use catalog::{Catalog, MODELS};
 mod style;
 mod vault;
 use eframe::egui::{self, *};
-use engine::{Event as Reply, Job, MODELS, Turn};
+use engine::{Event as Reply, Job, Turn};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     path::PathBuf,
@@ -27,8 +30,14 @@ enum Dialog {
     Delete,
     Rename,
     About,
+    Models,
+    Install(usize),
 }
 struct App {
+    catalog: Catalog,
+    owner: isize,
+    caption_light: Option<bool>,
+    collapsed: bool,
     vault: Option<Vault>,
     data: Library,
     active: Option<usize>,
@@ -53,8 +62,16 @@ struct App {
 impl App {
     fn new(ctx: &Context, root: PathBuf, dir: PathBuf) -> Self {
         setup(ctx);
+        let folder = root.join("models");
         let (tx, rx) = engine::worker(root, ctx.clone());
-        Self::with_channels(dir, tx, rx)
+        let mut app = Self::with_channels(dir, tx, rx);
+        apply_theme(ctx, app.data.light);
+        app.catalog.folder = folder;
+        app.catalog.refresh();
+        if !app.catalog.ready[app.model] {
+            app.model = app.catalog.ready.iter().position(|&v| v).unwrap_or(1);
+        }
+        app
     }
     fn with_channels(dir: PathBuf, tx: mpsc::Sender<Job>, rx: mpsc::Receiver<Reply>) -> Self {
         let (vault, data) = match Vault::open(&dir) {
@@ -69,10 +86,14 @@ impl App {
         };
         let limited = vault.is_none();
         Self {
+            catalog: Catalog::default(),
+            owner: 0,
+            caption_light: None,
+            collapsed: false,
             vault,
             active: None,
             private: limited.then(Chat::default),
-            model: data.model.min(2),
+            model: data.model.min(MODELS.len() - 1),
             effort: data.effort.min(2),
             data,
             tx,
@@ -127,7 +148,7 @@ impl App {
                 t.user.zeroize();
                 t.answer.zeroize();
             }
-            self.model = self.data.model.min(2);
+            self.model = self.data.model.min(MODELS.len() - 1);
             self.effort = self.data.effort.min(2);
         }
         self.reset_input(ctx);
@@ -137,7 +158,7 @@ impl App {
         self.filter.clear();
         self.generation += 1;
         if let Some(t) = self.chat().and_then(|c| c.turns.last()) {
-            (self.model, self.effort) = (t.model.min(2), t.effort.min(2));
+            (self.model, self.effort) = (t.model.min(MODELS.len() - 1), t.effort.min(2));
         }
     }
     fn submit(&mut self, ctx: &Context, retry: bool) {
@@ -236,167 +257,253 @@ impl App {
             }
         }
     }
+
     fn sidebar(&mut self, ui: &mut Ui, r: Rect) {
-        let ctx = ui.ctx().clone();
+        let c = palette(self.data.light);
         let p = ui.painter().clone();
-        let x = r.left() + 16.;
-        let y = r.top();
-        let w = r.width() - 32.;
-        p.rect_filled(r, 0, SIDE);
-        logo(&p, pos2(x + 18., y + 34.), 26., MINT);
-        p.text(
-            pos2(x + 42., y + 33.),
-            Align2::LEFT_CENTER,
-            "Emancipated",
-            title(20.),
-            TEXT,
-        );
+        let ctx = ui.ctx().clone();
+        let (x, y, w) = (r.left(), r.top(), r.width());
         let private = self.private.is_some();
-        let accent = if private { LILAC } else { MINT };
-        if pill(
-            ui,
-            "new",
-            rect(x, y + 78., w, 40.),
-            if private {
-                "+   New incognito chat"
+        let edge = Stroke::new(1.0_f32, c.edge);
+        let grid = Stroke::new(1.0_f32, c.grid);
+        p.vline(r.right(), r.y_range(), edge);
+        logo(&p, pos2(x + 28., y + 30.), 20., c.green);
+        let word = p.text(
+            pos2(x + 50., y + 30.),
+            Align2::LEFT_CENTER,
+            "EMANCIPATED",
+            mono(16.5),
+            c.ink,
+        );
+        if ctx.input(|i| i.time % 1.1) < 0.55 {
+            p.rect_filled(
+                rect(word.right() + 2., word.center().y + 7., 10., 2.),
+                0,
+                c.green,
+            );
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(275));
+        let close = rect(r.right() - 46., y + 10., 38., 40.);
+        let hit = mouse(ui, "hide", close).on_hover_text("Hide sidebar");
+        let pen = Stroke::new(1.4_f32, if hit.hovered() { c.green } else { c.dim });
+        for dy in [-1., 1.] {
+            p.line_segment(
+                [
+                    close.center() + vec2(3., dy * 5.),
+                    close.center() - vec2(2., 0.),
+                ],
+                pen,
+            );
+        }
+        if hit.clicked() {
+            self.collapsed = true;
+        }
+        let count = self.catalog.ready.iter().filter(|x| **x).count();
+        for (i, (name, suffix)) in [
+            (
+                if private {
+                    "NEW PRIVATE CHAT"
+                } else {
+                    "NEW CHAT"
+                },
+                "+".into(),
+            ),
+            ("MODELS", format!("{count:02}")),
+            (
+                "MEMORY",
+                if private {
+                    "OFF"
+                } else if self.data.memory.is_empty() {
+                    "EMPTY"
+                } else {
+                    "ON"
+                }
+                .into(),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = rect(x, y + 60. + i as f32 * 43., w, 43.);
+            let hit = mouse(ui, ("nav", i), row);
+            let active = i == 0 && self.active.is_none();
+            let disabled = i == 2 && private;
+            p.hline(row.x_range(), row.top(), grid);
+            if active {
+                p.rect_filled(row, 0, c.pick);
+            } else if hit.hovered() && !disabled {
+                p.rect_filled(row, 0, c.soft);
+            }
+            let fg = if active {
+                Color32::BLACK
+            } else if disabled {
+                c.dim
+            } else if hit.hovered() {
+                c.green
             } else {
-                "+   New chat"
+                c.ink
+            };
+            p.text(
+                row.left_center() + vec2(18., 0.),
+                Align2::LEFT_CENTER,
+                name,
+                mono(14.),
+                fg,
+            );
+            p.text(
+                row.right_center() - vec2(19., 0.),
+                Align2::RIGHT_CENTER,
+                suffix,
+                mono(if i == 0 { 18. } else { 12. }),
+                if active { fg } else { c.dim },
+            );
+            if hit.clicked() && !disabled {
+                match i {
+                    0 => self.switch(&ctx, private, None),
+                    1 => self.dialog = Some(Dialog::Models),
+                    _ => {
+                        self.edit = self.data.memory.clone();
+                        self.dialog = Some(Dialog::Memory);
+                    }
+                }
+            }
+        }
+        p.hline(r.x_range(), y + 189., edge);
+        let bottom = r.bottom() - 94.;
+        p.hline(r.x_range(), bottom, edge);
+        let dot = pos2(x + 22., bottom + 25.);
+        glow(&p, dot, 15., c.green);
+        p.circle_filled(dot, 3.5, c.green);
+        p.text(
+            dot + vec2(14., 0.),
+            Align2::LEFT_CENTER,
+            if self.catalog.running() {
+                "INSTALLING MODEL"
+            } else {
+                "LOCAL INFERENCE"
             },
-            true,
-            accent,
-        )
-        .on_hover_text("Ctrl+N")
-        .clicked()
-        {
-            self.switch(&ctx, private, None);
-        }
-        let lock_y = r.bottom() - 76.;
-        p.hline(x..=x + w, lock_y, Stroke::new(1.0_f32, LINE));
-        let local = mouse(ui, "privacy", rect(x, lock_y + 8., w, 60.));
-        let c = pos2(x + 15., lock_y + 37.);
-        p.circle_filled(c, 10., Color32::from_rgb(26, 59, 51));
-        p.circle_filled(c, 4., MINT);
-        p.text(
-            c + vec2(22., -10.),
-            Align2::LEFT_CENTER,
-            "On this device",
-            title(14.),
-            TEXT,
+            mono(12.),
+            c.dim,
         );
-        p.text(
-            c + vec2(22., 10.),
-            Align2::LEFT_CENTER,
-            "Offline   ·   3 local models",
-            FontId::proportional(13.),
-            DIM,
-        );
-        if local
-            .on_hover_text("Local storage and model details")
-            .clicked()
+        p.hline(r.x_range(), r.bottom() - 44., edge);
+        p.vline(r.center().x, (r.bottom() - 44.)..=r.bottom(), grid);
+        for (i, label) in [
+            "ABOUT",
+            if self.data.light {
+                "DARK MODE"
+            } else {
+                "LIGHT MODE"
+            },
+        ]
+        .into_iter()
+        .enumerate()
         {
-            self.dialog = Some(Dialog::About);
+            let b = rect(x + i as f32 * w / 2., r.bottom() - 44., w / 2., 44.);
+            let resp = mouse(ui, ("base", i), b);
+            p.text(
+                b.center(),
+                Align2::CENTER_CENTER,
+                label,
+                mono(12.),
+                if resp.hovered() { c.green } else { c.dim },
+            );
+            if resp.clicked() {
+                if i == 0 {
+                    self.dialog = Some(Dialog::About);
+                } else {
+                    self.data.light = !self.data.light;
+                    apply_theme(&ctx, self.data.light);
+                    self.save();
+                }
+            }
         }
+        let label = pos2(x + 18., y + 218.);
         if private {
-            let mut pane = box_ui(ui, "private-info", rect(x + 6., y + 147., w - 12., 200.));
-            pane.label(text("INCOGNITO", 12., LILAC));
-            pane.add_space(8.);
+            p.text(label, Align2::LEFT_CENTER, "INCOGNITO", mono(12.), c.warn);
+            let mut pane = box_ui(
+                ui,
+                "temporary",
+                rect(x + 18., y + 243., w - 36., bottom - y - 245.),
+            );
             pane.label(text(
-                "No history or memory. Clipboard copying is off.",
-                15.,
-                TEXT,
+                "History, memory and clipboard copying are off.",
+                14.,
+                c.ink,
             ));
-            pane.add_space(5.);
-            pane.label(text("Starting a new chat, leaving this mode or closing the app discards this conversation.",14.,DIM));
+            pane.label(text("Starting another chat, leaving incognito or closing the app discards this session.",13.,c.dim));
             return;
         }
-        let mem = rect(x, y + 131., w, 39.);
-        let resp = mouse(ui, "memory", mem);
-        if resp.hovered() {
-            p.rect_filled(mem, 8, PANEL);
-        }
-        let c = mem.left_center() + vec2(18., 0.);
-        for a in [-4., 4.] {
-            p.circle_stroke(c + vec2(a, 0.), 5.5, Stroke::new(1.6_f32, DIM));
-        }
+        p.text(label, Align2::LEFT_CENTER, "PAST CHATS", mono(12.), c.dim);
         p.text(
-            c + vec2(21., 0.),
-            Align2::LEFT_CENTER,
-            "Memory",
-            title(15.),
-            TEXT,
-        );
-        p.text(
-            mem.right_center() - vec2(10., 0.),
+            pos2(r.right() - 18., label.y),
             Align2::RIGHT_CENTER,
-            if self.data.memory.is_empty() {
-                "Empty"
-            } else {
-                "On"
-            },
-            FontId::proportional(13.),
-            if self.data.memory.is_empty() {
-                DIM
-            } else {
-                MINT
-            },
+            format!("{:02}", self.data.chats.len()),
+            mono(12.),
+            c.dim,
         );
-        if resp.clicked() {
-            self.edit = self.data.memory.clone();
-            self.dialog = Some(Dialog::Memory);
-        }
-        p.hline(x..=x + w, y + 185., Stroke::new(1.0_f32, LINE));
-        p.text(
-            pos2(x + 6., y + 210.),
-            Align2::LEFT_CENTER,
-            "CHATS",
-            title(12.),
-            DIM,
-        );
-        let search = rect(x, y + 231., w, 34.);
-        p.rect_filled(search, 8, BG);
+        let search = rect(x + 18., y + 239., w - 36., 35.);
+        p.rect_filled(search, 0, c.card);
         let sc = search.left_center() + vec2(15., -1.);
-        p.circle_stroke(sc, 5., Stroke::new(1.4_f32, DIM));
+        p.circle_stroke(sc, 5., Stroke::new(1.3_f32, c.dim));
         p.line_segment(
             [sc + vec2(4., 4.), sc + vec2(8., 8.)],
-            Stroke::new(1.4_f32, DIM),
+            Stroke::new(1.3_f32, c.dim),
         );
-        let mut edit = box_ui(ui, "search", rect(x + 31., y + 237., w - 38., 24.));
-        edit.add(
+        let mut edit = box_ui(ui, "search", search.shrink2(vec2(31., 8.)));
+        let response = edit.add(
             TextEdit::singleline(&mut self.filter)
                 .frame(false)
-                .hint_text(text("Search chats", 14., DIM))
-                .font(FontId::proportional(14.)),
+                .font(FontId::proportional(14.))
+                .hint_text(text("Search chats", 14., c.dim)),
         );
-        let mut pane = box_ui(ui, "list", rect(x, y + 279., w, lock_y - y - 285.));
+        outline(
+            &p,
+            search,
+            if response.has_focus() {
+                c.green
+            } else {
+                c.edge
+            },
+        );
+        if !self.filter.is_empty() {
+            let clear = rect(search.right() - 28., search.top(), 28., 35.);
+            p.text(clear.center(), Align2::CENTER_CENTER, "×", mono(16.), c.dim);
+            if mouse(ui, "clear-search", clear).clicked() {
+                self.filter.clear();
+            }
+        }
+        let mut area = box_ui(ui, "history", rect(x, y + 286., w, bottom - y - 290.));
+        let q = self.filter.to_lowercase();
         let mut choose = None;
-        let query = self.filter.to_lowercase();
-        ScrollArea::vertical().show(&mut pane, |ui| {
+        ScrollArea::vertical().show(&mut area, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
             let mut found = false;
             for (i, chat) in self.data.chats.iter().enumerate() {
-                if !query.is_empty()
-                    && !chat.title.to_lowercase().contains(&query)
+                if !q.is_empty()
+                    && !chat.title.to_lowercase().contains(&q)
                     && !chat.turns.iter().any(|t| {
-                        t.user.to_lowercase().contains(&query)
-                            || t.answer.to_lowercase().contains(&query)
+                        t.user.to_lowercase().contains(&q) || t.answer.to_lowercase().contains(&q)
                     })
                 {
                     continue;
                 }
                 found = true;
-                let (row, resp) = ui.allocate_exact_size(vec2(w - 5., 36.), Sense::click());
-                if resp.hovered() || self.active == Some(i) {
-                    ui.painter().rect_filled(row, 7, PANEL);
+                let (row, response) = ui.allocate_exact_size(vec2(w, 34.), Sense::click());
+                let current = self.active == Some(i);
+                if current || response.hovered() {
+                    ui.painter()
+                        .rect_filled(row, 0, if current { c.pick } else { c.soft });
                 }
                 ui.painter()
-                    .with_clip_rect(ui.clip_rect().intersect(row))
+                    .with_clip_rect(ui.clip_rect().intersect(row.shrink2(vec2(16., 0.))))
                     .text(
-                        row.left_center() + vec2(9., 0.),
+                        row.left_center() + vec2(18., 0.),
                         Align2::LEFT_CENTER,
                         &chat.title,
-                        FontId::proportional(14.5),
-                        if self.active == Some(i) { MINT } else { TEXT },
+                        FontId::proportional(13.5),
+                        if current { Color32::BLACK } else { c.ink },
                     );
-                if resp
+                if response
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .on_hover_text(&chat.title)
                     .clicked()
@@ -405,16 +512,17 @@ impl App {
                 }
             }
             if !found {
-                ui.add_space(8.);
-                ui.label(text(
-                    if query.is_empty() {
-                        "Your chats will appear here."
+                ui.painter().text(
+                    pos2(x + 18., y + 300.),
+                    Align2::LEFT_CENTER,
+                    if q.is_empty() {
+                        "No saved chats yet."
                     } else {
-                        "No matches."
+                        "No matching chats."
                     },
-                    14.,
-                    DIM,
-                ));
+                    FontId::proportional(13.5),
+                    c.dim,
+                );
             }
         });
         if let Some(i) = choose {
@@ -422,85 +530,81 @@ impl App {
         }
     }
     fn bar(&mut self, ui: &mut Ui, r: Rect) {
-        let private = self.private.is_some();
-        let p = ui.painter().clone();
-        let mut top = box_ui(ui, "top", r.shrink2(vec2(24., 0.)));
-        top.horizontal_centered(|ui| {
-            ui.spacing_mut().interact_size.y = 36.;
-            ui.add_enabled_ui(!self.busy, |ui| {
-                ComboBox::from_id_salt("model")
-                    .width(163.)
-                    .selected_text(text(MODELS[self.model], 16., TEXT))
-                    .show_ui(ui, |ui| {
-                        for (i, m) in MODELS.iter().enumerate() {
-                            let hint = ["Fast reasoning", "General purpose", "Microsoft"][i];
-                            ui.selectable_value(&mut self.model, i, format!("{m}    ·    {hint}"));
-                        }
-                    });
-            });
-            if self.active.is_some() && !private && !self.busy {
-                if ui.small_button("Rename").clicked() {
-                    self.edit = self.chat().unwrap().title.clone();
-                    self.dialog = Some(Dialog::Rename);
-                }
-                if ui.small_button("Delete").clicked() {
-                    self.dialog = Some(Dialog::Delete);
-                }
+        let c = palette(self.data.light);
+        let mut x = r.left();
+        let y = r.top();
+        if self.collapsed {
+            if control(ui, "reopen", rect(x, y, 65., 38.), "MENU", c).clicked() {
+                self.collapsed = false;
             }
-        });
-        let toggle = rect(r.right() - 161., r.top() + 15., 137., 36.);
-        let resp = mouse(ui, "incognito", toggle);
-        p.rect_filled(
-            toggle,
-            18,
-            if private {
-                Color32::from_rgb(58, 48, 77)
-            } else if resp.hovered() {
-                LINE
-            } else {
-                PANEL
-            },
-        );
-        let c = toggle.left_center() + vec2(21., 0.);
-        let color = if private { LILAC } else { DIM };
-        for a in [-5., 5.] {
-            p.circle_stroke(c + vec2(a, 1.), 3.8, Stroke::new(1.5_f32, color));
+            x += 73.;
+            if control(ui, "plus", rect(x, y, 38., 38.), "+", c)
+                .on_hover_text("New chat")
+                .clicked()
+            {
+                self.switch(ui.ctx(), self.private.is_some(), None);
+            }
+            x += 46.;
         }
-        p.line_segment(
-            [c + vec2(-1.5, 0.), c + vec2(1.5, 0.)],
-            Stroke::new(1.5_f32, color),
-        );
-        p.line_segment(
-            [c + vec2(-9., -6.), c + vec2(9., -6.)],
-            Stroke::new(1.6_f32, color),
-        );
-        p.text(
-            c + vec2(18., -1.),
-            Align2::LEFT_CENTER,
-            if private {
-                "Exit incognito"
-            } else {
-                "Incognito"
-            },
-            title(14.),
-            color,
-        );
-        if resp
-            .on_hover_text(if self.busy {
-                "Stop generation first"
-            } else if private {
-                "Discard this conversation"
-            } else {
-                "Start a private conversation"
-            })
-            .clicked()
-            && self.vault.is_some()
+        let model = rect(x, y, 190., 38.);
+        if control(
+            ui,
+            "models",
+            model,
+            &MODELS[self.model].name.to_uppercase(),
+            c,
+        )
+        .clicked()
         {
+            self.dialog = Some(Dialog::Models);
+        }
+        let v = model.right_center() - vec2(15., 0.);
+        ui.painter().add(Shape::line(
+            vec![v - vec2(4., 2.), v + vec2(0., 2.), v + vec2(4., -2.)],
+            Stroke::new(1.4_f32, c.green),
+        ));
+        x += 198.;
+        if self.active.is_some() && !self.busy {
+            if control(ui, "rename", rect(x, y, 74., 38.), "RENAME", c).clicked() {
+                self.edit = self.chat().unwrap().title.clone();
+                self.dialog = Some(Dialog::Rename);
+            }
+            if control(ui, "delete", rect(x + 82., y, 74., 38.), "DELETE", c).clicked() {
+                self.dialog = Some(Dialog::Delete);
+            }
+        }
+        let private = self.private.is_some();
+        let toggle = rect(r.right() - 128., y, 128., 38.);
+        let resp = control(
+            ui,
+            "incog",
+            toggle,
+            if private {
+                "EXIT INCOGNITO"
+            } else {
+                "INCOGNITO"
+            },
+            c,
+        );
+        if private {
+            outline(ui.painter(), toggle, c.warn);
+        }
+        let tip = if self.busy {
+            "Stop generating first"
+        } else if self.vault.is_none() {
+            "Chat storage unavailable"
+        } else if private {
+            "Discard this conversation"
+        } else {
+            "Start a private chat"
+        };
+        if resp.on_hover_text(tip).clicked() && self.vault.is_some() {
             self.switch(ui.ctx(), !private, None);
         }
-        p.hline(r.x_range(), r.bottom(), Stroke::new(1.0_f32, LINE));
     }
+
     fn composer(&mut self, ui: &mut Ui, r: Rect, accent: Color32) {
+        let c = palette(self.data.light);
         let ctx = ui.ctx().clone();
         let p = ui.painter().clone();
         let id = Id::new("draft");
@@ -508,28 +612,30 @@ impl App {
         let enter = self.dialog.is_none()
             && focused
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-        p.rect_filled(r, 19, PANEL);
-        p.rect_stroke(
-            r,
-            19,
-            Stroke::new(
-                1.0_f32,
-                if focused {
-                    accent.gamma_multiply(0.54)
-                } else {
-                    LINE
-                },
-            ),
-            StrokeKind::Inside,
-        );
+        p.rect_filled(r, 0, c.card);
+        if focused {
+            for i in 1..=6 {
+                outline(
+                    &p,
+                    r.expand(i as f32),
+                    Color32::from_rgba_unmultiplied(
+                        accent.r(),
+                        accent.g(),
+                        accent.b(),
+                        (7 - i) * 2,
+                    ),
+                );
+            }
+        }
+        outline(&p, r, if focused { accent } else { c.edge });
         let mut area = box_ui(
             ui,
             "input",
             rect(
-                r.left() + 20.,
+                r.left() + 16.,
                 r.top() + 15.,
-                r.width() - 40.,
-                r.height() - 78.,
+                r.width() - 32.,
+                r.height() - 69.,
             ),
         );
         ScrollArea::vertical()
@@ -542,8 +648,8 @@ impl App {
                         .desired_width(f32::INFINITY)
                         .desired_rows(2)
                         .char_limit(24000)
-                        .font(FontId::proportional(17.))
-                        .hint_text(text("Ask anything…", 17., DIM))
+                        .font(FontId::proportional(16.))
+                        .hint_text(text("Ask anything…", 16., c.dim))
                         .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
                 );
                 if self.focus {
@@ -551,13 +657,13 @@ impl App {
                     self.focus = false;
                 }
             });
-        let y = r.bottom() - 32.;
+        let y = r.bottom() - 27.;
         p.text(
-            pos2(r.left() + 20., y),
+            pos2(r.left() + 16., y),
             Align2::LEFT_CENTER,
-            "Effort",
-            title(14.),
-            DIM,
+            "EFFORT",
+            mono(12.),
+            c.dim,
         );
         let line = rect(r.left() + 74., y - 14., 111., 28.);
         let resp = ui
@@ -571,63 +677,78 @@ impl App {
         resp.on_hover_text(match self.model {
             0 => "Qwen Thinking   ·   128 / 512 / 1,536 reasoning tokens",
             1 => "Qwen3   ·   Direct answer / 384 / 1,536 reasoning tokens",
-            _ => "Phi   ·   1,024 / 2,048 / 3,072 answer tokens",
+            _ => "Output   ·   1,024 / 2,048 / 3,072 answer tokens",
         });
         let x = line.left() + 6.;
-        p.line_segment([pos2(x, y), pos2(x + 99., y)], Stroke::new(3.0_f32, LINE));
+        p.line_segment([pos2(x, y), pos2(x + 99., y)], Stroke::new(2.0_f32, c.edge));
         p.line_segment(
             [pos2(x, y), pos2(x + 49.5 * self.effort as f32, y)],
-            Stroke::new(3.0_f32, accent),
+            Stroke::new(2.0_f32, accent),
         );
         for i in 0..3 {
-            p.circle_filled(
-                pos2(x + i as f32 * 49.5, y),
-                if i == self.effort { 6.5 } else { 3.5 },
-                if i <= self.effort { accent } else { DIM },
+            p.rect_filled(
+                Rect::from_center_size(
+                    pos2(x + i as f32 * 49.5, y),
+                    Vec2::splat(if i == self.effort { 10. } else { 5. }),
+                ),
+                0,
+                if i <= self.effort { accent } else { c.dim },
             );
         }
         p.text(
             pos2(line.right() + 10., y),
             Align2::LEFT_CENTER,
-            EFFORT[self.effort],
-            title(14.),
+            EFFORT[self.effort].to_uppercase(),
+            mono(12.5),
             accent,
         );
-        if r.width() > 515. {
+        let button = rect(r.right() - 96., r.bottom() - 46., 88., 38.);
+        if r.width() > 646. {
             p.text(
-                pos2(r.right() - 72., y),
+                button.left_center() - vec2(16., 0.),
                 Align2::RIGHT_CENTER,
-                "Shift + Enter for a new line",
-                FontId::proportional(13.),
-                DIM,
+                "Enter sends, Shift + Enter starts a new line",
+                FontId::proportional(12.),
+                c.dim,
             );
         }
-        let c = pos2(r.right() - 34., y);
-        let send = mouse(ui, "send", Rect::from_center_size(c, Vec2::splat(41.))).on_hover_text(
+        let send = mouse(ui, "send", button).on_hover_text(if self.busy {
+            "Stop · Esc"
+        } else {
+            "Send · Enter"
+        });
+        p.rect_filled(
+            button,
+            0,
             if self.busy {
-                "Stop   ·   Esc"
+                c.down
+            } else if send.hovered() {
+                c.pick
             } else {
-                "Send   ·   Enter"
+                c.ink
             },
         );
-        let enabled = self.busy || !self.input.trim().is_empty();
-        p.circle_filled(c, 19., if enabled { accent } else { LINE });
+        p.text(
+            button.center(),
+            Align2::CENTER_CENTER,
+            if self.busy { "STOP" } else { "SEND" },
+            mono(13.),
+            if send.hovered() || self.busy {
+                Color32::BLACK
+            } else {
+                c.page
+            },
+        );
         if self.busy {
-            p.rect_filled(Rect::from_center_size(c, Vec2::splat(13.)), 3, SIDE);
             if send.clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.stop.store(true, Ordering::Relaxed);
             }
-        } else {
-            let pen = Stroke::new(2.0_f32, if enabled { SIDE } else { DIM });
-            for a in [vec2(0., 8.), vec2(7., -1.), vec2(-7., -1.)] {
-                p.line_segment([c - vec2(0., 8.), c + a], pen);
-            }
-            if send.clicked() || enter {
-                self.submit(&ctx, false);
-            }
+        } else if send.clicked() || enter {
+            self.submit(&ctx, false);
         }
     }
     fn transcript(&mut self, ui: &mut Ui, r: Rect, accent: Color32) {
+        let c = palette(self.data.light);
         let mut pane = box_ui(ui, "conversation", r);
         let mut retry = false;
         let chat = self.chat().unwrap();
@@ -642,64 +763,77 @@ impl App {
                 for (i, t) in chat.turns.iter().enumerate() {
                     ui.push_id(i, |ui| {
                         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                            Frame::new()
+                            let bubble = Frame::new()
                                 .inner_margin(Margin::symmetric(16, 11))
-                                .corner_radius(16)
-                                .fill(Color32::from_rgb(42, 51, 56))
+                                .fill(c.soft)
                                 .show(ui, |ui| {
                                     ui.set_max_width(r.width() * 0.78);
                                     ui.add(
-                                        Label::new(text(&t.user, 16., TEXT))
+                                        Label::new(text(&t.user, 16., c.ink))
                                             .wrap()
                                             .selectable(true),
                                     );
-                                });
+                                })
+                                .response
+                                .rect;
+                            ui.painter().rect_filled(
+                                rect(bubble.right() - 3., bubble.top(), 3., bubble.height()),
+                                0,
+                                c.pick,
+                            );
                         });
                         ui.add_space(12.);
                         let last = i + 1 == chat.turns.len();
                         ui.horizontal(|ui| {
                             let (mark, _) = ui.allocate_exact_size(vec2(22., 24.), Sense::hover());
                             logo(ui.painter(), mark.center(), 19., accent);
-                            ui.label(text(MODELS[t.model.min(2)], 15., TEXT).font(title(15.)));
-                            ui.label(text(EFFORT[t.effort.min(2)], 13., DIM));
+                            ui.label(
+                                text(
+                                    MODELS[t.model.min(MODELS.len() - 1)].name.to_uppercase(),
+                                    12.,
+                                    accent,
+                                )
+                                .font(mono(12.5)),
+                            );
+                            ui.label(text(EFFORT[t.effort.min(2)], 13., c.dim));
                             if last && self.busy {
                                 ui.add(Spinner::new().size(14.).color(accent));
                                 if t.answer.is_empty() {
-                                    ui.label(text(&self.status, 13., DIM));
+                                    ui.label(text(&self.status, 13., c.dim));
                                 }
                             } else if t.speed > 0. {
-                                ui.label(text(format!("{:.0} tok/s", t.speed), 13., DIM));
+                                ui.label(text(format!("{:.0} tok/s", t.speed), 13., c.dim));
                             }
                         });
                         if !t.answer.is_empty() {
-                            message(ui, &t.answer);
+                            message(ui, &t.answer, c);
                         }
                         if t.trimmed {
                             ui.label(text(
                                 "Earlier turns omitted to fit local context.",
                                 13.,
-                                DIM,
+                                c.dim,
                             ));
                         }
                         if t.limited {
-                            ui.label(text("Response limit reached. Ask to continue.", 13., DIM));
+                            ui.label(text("Response limit reached. Ask to continue.", 13., c.dim));
                         }
                         if !(self.busy && last) {
                             ui.horizontal(|ui| {
                                 if self.private.is_none()
                                     && !t.answer.is_empty()
-                                    && ui.small_button("Copy").clicked()
+                                    && ui.small_button("COPY").clicked()
                                 {
                                     ui.ctx().copy_text(t.answer.clone());
                                 }
                                 if last
                                     && self.input.is_empty()
-                                    && ui.small_button("Retry").clicked()
+                                    && ui.small_button("RETRY").clicked()
                                 {
                                     retry = true;
                                 }
                                 if t.answer.is_empty() {
-                                    ui.label(text("No reply saved.", 13., DIM));
+                                    ui.label(text("No reply saved.", 13., c.dim));
                                 }
                             });
                         }
@@ -712,151 +846,262 @@ impl App {
             self.submit(ui.ctx(), true);
         }
     }
+
     fn center(&mut self, ui: &mut Ui, r: Rect) {
-        let private = self.private.is_some();
-        let accent = if private { LILAC } else { MINT };
-        self.bar(ui, rect(r.left(), r.top(), r.width(), 66.));
+        let c = palette(self.data.light);
         let p = ui.painter().clone();
-        let home = self.chat().is_none_or(|c| c.turns.is_empty());
-        let w = (r.width() - 70.).min(756.);
+        let w = (r.width() - 64.).min(860.);
         let x = r.center().x;
         let left = x - w / 2.;
-        let h = if self.input.len() > 125 || self.input.lines().count() > 2 {
-            181.
+        let top = r.top() + if r.height() < 700. { 24. } else { 40. };
+        self.bar(ui, rect(left, top, w, 38.));
+        let private = self.private.is_some();
+        let accent = if private { c.warn } else { c.green };
+        let home = self.chat().is_none_or(|a| a.turns.is_empty());
+        let h = if self.input.len() > 100 || self.input.lines().count() > 2 {
+            172.
         } else {
-            133.
+            116.
         };
         let y = if home {
-            (r.top() + r.height() * 0.48).min(r.bottom() - h - 115.)
+            (r.top() + r.height() * 0.463).min(r.bottom() - h - 160.)
         } else {
-            r.bottom() - h - 49.
+            r.bottom() - h - 50.
         };
         if home {
-            let center = pos2(x, y - 139.);
-            for i in (1..=14).rev() {
-                p.circle_filled(
-                    center,
-                    30. + (i as f32) * 3.,
-                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 2),
+            let size = (w / 10.8).min(48.);
+            let heading = if private {
+                "Incognito "
+            } else {
+                "Ask Emancipated "
+            };
+            let tail = if private { "chat" } else { "AI" };
+            let mut job = egui::text::LayoutJob::default();
+            for (s, color) in [(heading, c.ink), (tail, accent)] {
+                job.append(
+                    s,
+                    0.,
+                    TextFormat {
+                        font_id: title(size),
+                        extra_letter_spacing: -0.03 * size,
+                        color,
+                        ..Default::default()
+                    },
                 );
             }
-            logo(&p, center, 49., accent);
-            p.text(
-                pos2(x, y - 78.),
-                Align2::CENTER_CENTER,
-                if private {
-                    "Incognito chat"
-                } else {
-                    "What’s on your mind?"
-                },
-                title(34.),
-                TEXT,
-            );
-            p.text(
-                pos2(x, y - 37.),
-                Align2::CENTER_CENTER,
-                if private {
-                    "Temporary chat   ·   No memory or history"
-                } else {
-                    "Private by default. Powered by your PC."
-                },
-                FontId::proportional(16.),
-                DIM,
-            );
-            let suggestions = [
+            let line = p.layout_job(job);
+            let title_rect = Rect::from_center_size(pos2(x, y - 56.), line.size());
+            if title_rect.top() > top + 119. {
+                let center = pos2(x, title_rect.top() - 42.);
+                glow(&p, center, 78., accent);
+                logo(&p, center, 40., accent);
+            }
+            p.galley(title_rect.min, line, c.ink);
+            let samples = [
                 (
-                    "Explain a topic",
-                    "Explain this topic with a simple example: ",
+                    "Explain a complex topic",
+                    "Explain this topic using a concrete example: ",
                 ),
                 (
-                    "Review code",
-                    "Review this code for clarity, correctness and maintainability:\n",
+                    "Review a piece of code",
+                    "Review this code for correctness and readability:\n",
                 ),
-                ("Plan a project", "Help me make a step-by-step plan for "),
+                (
+                    "Summarize my notes",
+                    "Summarize these notes and list any action items:\n",
+                ),
+                ("Plan a project", "Help me plan this project step by step: "),
             ];
-            for (i, (label, prompt)) in suggestions.iter().enumerate() {
-                let sw = 145.;
+            let sw = (w - 8.) / 2.;
+            for (i, (label, prompt)) in samples.iter().enumerate() {
                 let row = rect(
-                    x + (i as f32 - 1.) * (sw + 10.) - sw / 2.,
-                    y + h + 22.,
+                    left + (i % 2) as f32 * (sw + 8.),
+                    y + h + 10. + (i / 2) as f32 * 54.,
                     sw,
-                    36.,
+                    46.,
                 );
-                let resp = mouse(ui, label, row);
-                if resp.hovered() {
-                    p.rect_filled(row, 18, PANEL);
-                }
-                p.rect_stroke(row, 18, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+                let resp = mouse(ui, ("suggestion", i), row);
+                p.rect_filled(row, 0, c.card);
+                outline(&p, row, if resp.hovered() { accent } else { c.edge });
                 p.text(
-                    row.center(),
-                    Align2::CENTER_CENTER,
+                    row.left_center() + vec2(15., 0.),
+                    Align2::LEFT_CENTER,
                     *label,
-                    FontId::proportional(14.),
-                    if resp.hovered() { accent } else { DIM },
+                    FontId::proportional(14.5),
+                    if resp.hovered() { accent } else { c.ink },
                 );
-                if resp.clicked() && self.input.is_empty() {
-                    self.input = prompt.to_string();
+                let tip = row.right_center() + vec2(-18., 0.);
+                let pen = Stroke::new(1.35_f32, accent);
+                for off in [vec2(-9., 0.), vec2(-4., -4.), vec2(-4., 4.)] {
+                    p.line_segment([tip + off, tip], pen);
+                }
+                if resp.clicked() {
+                    if !self.input.is_empty() {
+                        self.input.insert_str(0, prompt);
+                    } else {
+                        self.input = prompt.to_string();
+                    }
+                    ui.ctx()
+                        .data_mut(|d| d.remove::<egui::text_edit::TextEditState>(Id::new("draft")));
                     self.focus = true;
                 }
             }
         } else {
-            self.transcript(ui, rect(left, r.top() + 68., w, y - r.top() - 81.), accent);
+            self.transcript(ui, rect(left, top + 52., w, y - top - 63.), accent);
         }
         self.composer(ui, rect(left, y, w, h), accent);
         let (footer, color) = if self.vault.is_none() {
             (
-                "Storage locked or unavailable. Incognito only. Close other windows and reopen.",
-                WARN,
+                "Storage unavailable. Incognito only. Close other windows and reopen.",
+                c.warn,
             )
         } else if self.unsaved {
             (
                 "Could not save changes. Check disk space and folder access.",
-                WARN,
+                c.down,
             )
         } else if !self.notice.is_empty() {
-            (self.notice.as_str(), WARN)
+            (self.notice.as_str(), c.warn)
         } else if private {
-            ("Nothing is added to your chat library.", LILAC)
+            ("Temporary chat. History and memory are off.", accent)
         } else {
             (
-                "Local models can make mistakes. Check important answers.",
-                DIM,
+                "Answers are generated on this PC. Check important details.",
+                c.dim,
             )
         };
-        let mut msg = box_ui(ui, "footer", rect(left, r.bottom() - 37., w, 37.));
-        msg.vertical_centered(|ui| ui.label(text(footer, 13., color)));
+        let mut msg = box_ui(
+            ui,
+            "footer",
+            rect(
+                left,
+                if home { y + h + 124. } else { r.bottom() - 38. },
+                w,
+                36.,
+            ),
+        );
+        msg.vertical_centered(|ui| ui.label(text(footer, 12.5, color)));
+    }
+    fn models(&mut self, ui: &mut Ui, c: Palette) {
+        let private = self.private.is_some();
+        ui.label(text(
+            if private {
+                "Only installed models are available in incognito."
+            } else {
+                "Select an installed model or add a verified release."
+            },
+            14.,
+            c.dim,
+        ));
+        ui.add_space(4.);
+        for (i, m) in MODELS.iter().enumerate() {
+            let ready = self.catalog.ready[i];
+            if private && !ready {
+                continue;
+            }
+            let active = self.model == i && ready;
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 47.), Sense::click());
+            let p = ui.painter();
+            if resp.hovered() || active {
+                p.rect_filled(r, 0, c.soft);
+            }
+            p.hline(r.x_range(), r.top(), Stroke::new(1.0_f32, c.grid));
+            let pt = r.left_center() + vec2(10., 0.);
+            p.text(
+                pt - vec2(0., 10.),
+                Align2::LEFT_CENTER,
+                m.name,
+                title(15.),
+                if active { c.green } else { c.ink },
+            );
+            p.text(
+                pt + vec2(0., 10.),
+                Align2::LEFT_CENTER,
+                m.detail,
+                FontId::proportional(12.5),
+                c.dim,
+            );
+            p.text(
+                r.right_center() - vec2(102., 0.),
+                Align2::RIGHT_CENTER,
+                m.size(),
+                mono(12.),
+                c.dim,
+            );
+            p.text(
+                r.right_center() - vec2(12., 0.),
+                Align2::RIGHT_CENTER,
+                if active {
+                    "ACTIVE"
+                } else if ready {
+                    "SELECT"
+                } else {
+                    "INSTALL +"
+                },
+                mono(12.),
+                if active || resp.hovered() || !ready {
+                    c.green
+                } else {
+                    c.dim
+                },
+            );
+            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !self.busy {
+                if ready {
+                    self.model = i;
+                    self.dialog = None;
+                    self.save();
+                } else if !self.catalog.running() {
+                    self.dialog = Some(Dialog::Install(i));
+                }
+            }
+        }
+        if self.busy {
+            ui.label(text(
+                "Stop generation before switching models.",
+                13.,
+                c.warn,
+            ));
+        }
+        if !private && !self.catalog.note.is_empty() {
+            ui.label(text(&self.catalog.note, 13., c.green));
+        }
     }
     fn modal(&mut self, ctx: &Context, d: Dialog) {
-        let popup=Modal::new(Id::new("dialog")).frame(Frame::new().fill(PANEL).corner_radius(16).inner_margin(24)).show(ctx,|ui|{
-            ui.set_width(440.);
-            let (name,action)=match d {Dialog::Memory=>("Memory","Save"),Dialog::Delete=>("Delete this chat?","Delete"),Dialog::Rename=>("Rename chat","Save"),Dialog::About=>("On this device","Done")};
+        let c = palette(self.data.light);
+        let popup=Modal::new(Id::new("dialog")).frame(Frame::new().fill(c.card).stroke(Stroke::new(1.0_f32,c.ink)).inner_margin(22)).show(ctx,|ui|{
+            ui.set_width(475.);
+            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::About=>("On this device","DONE"),Dialog::Models=>("Local models","DONE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD")};
             ui.label(RichText::new(name).font(title(22.)));
-            ui.add_space(8.);
+            ui.add_space(4.);
             match d {
+                Dialog::Models=>self.models(ui,c),
+                Dialog::Install(i)=>{
+                    let m=MODELS[i];
+                    ui.label(format!("Choose the matching {} GGUF file ({}) or download it from the Ollama registry.",m.name,m.size()));
+                    ui.label(text("Downloads connect to registry.ollama.ai and its file hosts. Only the model is requested. Chat history and memory stay on this PC.",14.,c.dim));
+                    ui.label(text("The installer checks file size and SHA-256 before activating the model.",13.,c.dim));
+                }
                 Dialog::Memory=>{
-                    ui.label(text("Only notes you add here are included in regular chats. Incognito ignores them. Clear and save to forget.",15.,DIM));
-                    ui.add_space(5.);
+                    ui.label(text("Notes you add here are included in regular chats. Incognito ignores them. Clear and save to forget.",14.,c.dim));
                     ScrollArea::vertical().max_height(205.).show(ui,|ui|{
-                        ui.add(TextEdit::multiline(&mut self.edit).desired_rows(7).desired_width(f32::INFINITY).char_limit(1200).hint_text("Preferences, background, or goals…"));
+                        ui.add(TextEdit::multiline(&mut self.edit).desired_rows(7).desired_width(f32::INFINITY).char_limit(1200).hint_text("Preferences, background or goals…"));
                     });
-                    ui.horizontal(|ui|{if ui.small_button("Clear").clicked(){self.edit.clear();} ui.label(text(format!("{} / 1200",self.edit.chars().count()),13.,DIM));});
+                    ui.horizontal(|ui|{if ui.small_button("CLEAR").clicked(){self.edit.clear();} ui.label(text(format!("{} / 1200",self.edit.chars().count()),13.,c.dim));});
                 }
                 Dialog::Rename=>{ui.add(TextEdit::singleline(&mut self.edit).desired_width(f32::INFINITY).char_limit(90));}
                 Dialog::Delete=>{ui.label("This removes the conversation from your encrypted library. This action cannot be undone.");}
                 Dialog::About=>{
-                    ui.label(text("LOCAL INFERENCE",12.,MINT));
-                    ui.label("Qwen3 8B   ·   Direct answers or reasoning\nQwen3 4B   ·   Thinking edition\nPhi-4 Mini   ·   Fast instruction following");
-                    ui.add_space(8.);
-                    ui.label(text("PRIVACY",12.,MINT));
-                    ui.label("Models run in this process. No server, remote inference, telemetry or tool execution. Regular chats and memory are encrypted for your Windows account in %LOCALAPPDATA%\\Emancipated.");
-                    ui.label(text("Other programs running as you may access saved data. Incognito skips the library. Windows paging, screen capture and crash dumps are outside the app’s control.",14.,DIM));
-                    ui.add_space(8.);
-                    ui.label(text("8,192 tokens per request. Older exchanges are omitted when necessary. The model unloads after 3 minutes idle.",14.,DIM));
+                    ui.label(text("LOCAL INFERENCE",12.,c.green).font(mono(12.)));
+                    ui.label("Models run in this process with no server, remote inference, telemetry or tool execution. Only an explicit model download uses the network.");
+                    ui.label(text("PRIVACY",12.,c.green).font(mono(12.)));
+                    ui.label("Regular chats and memory are encrypted for your Windows account in %LOCALAPPDATA%\\Emancipated.");
+                    ui.label(text("Other programs running as you may access saved data. Incognito skips the library. Windows paging, screen capture and crash dumps are outside the app’s control.",14.,c.dim));
+                    ui.label(text("8,192 tokens per request. Older exchanges are omitted when necessary. The model unloads after 3 minutes idle.",14.,c.dim));
                 }
             }
-            ui.add_space(12.);
+            ui.add_space(6.);
             ui.horizontal(|ui|{
-                if ui.add(Button::new(text(action,15.,SIDE)).fill(if d==Dialog::Delete{WARN}else{MINT}).corner_radius(8).min_size(vec2(80.,34.))).clicked(){
+                if ui.add(Button::new(text(action,13.,c.page).font(mono(13.))).fill(if d==Dialog::Delete{c.down}else{c.ink}).min_size(vec2(80.,38.))).clicked(){
                     match d {
                         Dialog::Memory=>{self.data.memory=self.edit.trim().into();self.save();}
                         Dialog::Rename=>{
@@ -864,11 +1109,15 @@ impl App {
                             let title=self.edit.trim().to_string();self.chat_mut().title=title;self.save();
                         }
                         Dialog::Delete=>{self.data.chats.remove(self.active.unwrap());self.switch(ctx,false,None);self.save();}
-                        Dialog::About=>()
+                        Dialog::Install(i)=>{self.catalog.start(i,None);self.dialog=Some(Dialog::Models);return;}
+                        Dialog::About|Dialog::Models=>()
                     }
                     self.dialog=None;
                 }
-                if d!=Dialog::About && ui.button("Cancel").clicked(){self.dialog=None;}
+                if let Dialog::Install(i)=d && ui.button("LOCAL FILE").clicked() && let Some(path)=catalog::pick_file(self.owner){
+                    self.catalog.start(i,Some(path));self.dialog=Some(Dialog::Models);
+                }
+                if !matches!(d,Dialog::About|Dialog::Models)&&ui.button("CANCEL").clicked(){self.dialog=None;}
             });
         });
         if popup.should_close() {
@@ -880,9 +1129,20 @@ impl App {
         }
     }
 }
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.tick();
+        self.catalog.poll(ctx);
+        if let Ok(win) = frame.window_handle()
+            && let RawWindowHandle::Win32(h) = win.as_raw()
+        {
+            self.owner = h.hwnd.get();
+            if self.caption_light != Some(self.data.light) {
+                style::caption(self.owner, palette(self.data.light));
+                self.caption_light = Some(self.data.light);
+            }
+        }
         let private = self.private.is_some();
         if private {
             ctx.input_mut(|i| {
@@ -894,12 +1154,20 @@ impl eframe::App for App {
             self.switch(ctx, private, None);
         }
         CentralPanel::default()
-            .frame(Frame::new().fill(BG))
+            .frame(Frame::new().fill(palette(self.data.light).page))
             .show(ctx, |ui| {
                 let r = ui.max_rect();
-                let width = if r.width() < 960. { 210. } else { 246. };
+                let width = if self.collapsed {
+                    0.
+                } else if r.width() < 960. {
+                    210.
+                } else {
+                    248.
+                };
                 let sidebar = rect(r.left(), r.top(), width, r.height());
-                self.sidebar(ui, sidebar);
+                if !self.collapsed {
+                    self.sidebar(ui, sidebar);
+                }
                 self.center(
                     ui,
                     rect(sidebar.right(), r.top(), r.width() - width, r.height()),

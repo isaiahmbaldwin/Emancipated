@@ -22,8 +22,7 @@ unsafe extern "C" {
     fn engine_decode(tokens: *mut i32, count: i32) -> i32;
     fn engine_next(bytes: *mut u8, cap: i32, id: *mut i32) -> i32;
 }
-pub const MODELS: [&str; 3] = ["Qwen3 4B", "Qwen3 8B", "Phi-4 Mini"];
-const FILES: [&str; 3] = ["qwen3-4b.gguf", "qwen3-8b.gguf", "phi4-mini.gguf"];
+use crate::catalog::MODELS;
 const WINDOW: usize = 8192;
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Turn {
@@ -91,7 +90,7 @@ fn init(root: &Path) -> Result<bool, String> {
     }
 }
 fn open(root: &Path, m: usize, gpu: bool) -> Result<&'static str, String> {
-    let file = path_str(&root.join("models").join(FILES[m]));
+    let file = path_str(&root.join("models").join(MODELS[m].file));
     for layers in [99, 20, 0] {
         if !gpu && layers > 0 {
             continue;
@@ -173,7 +172,7 @@ fn prompt(turns: &[Turn], memory: &str) -> String {
         system.push_str("\nUser-provided preferences and background:\n");
         system.push_str(memory);
     }
-    if phi {
+    if latest.model >= 2 {
         system.push_str(
             [
                 " Answer concisely.",
@@ -191,6 +190,8 @@ fn prompt(turns: &[Turn], memory: &str) -> String {
     }
     if phi {
         p.push_str("<|assistant|>");
+    } else if latest.model >= 3 {
+        p.push_str("<|im_start|>assistant\n");
     } else {
         p.push_str("<|im_start|>assistant\n<think>\n");
         if latest.model == 1 && latest.effort == 0 {
@@ -351,7 +352,11 @@ mod tests {
         t.effort = 2;
         assert!(prompt(&[t.clone()], "custom").ends_with("<think>\n"));
         t.model = 2;
-        assert!(prompt(&[t], "").ends_with("<|end|><|assistant|>"));
+        assert!(prompt(&[t.clone()], "").ends_with("<|end|><|assistant|>"));
+        for model in 3..MODELS.len() {
+            t.model = model;
+            assert!(prompt(&[t.clone()], "").ends_with("<|im_start|>assistant\n"));
+        }
     }
     #[test]
     #[ignore = "GPU smoke test with downloaded files"]
@@ -359,7 +364,7 @@ mod tests {
         restrict_dlls();
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let gpu = init(root).unwrap();
-        for (model, effort) in [(0, 0), (0, 1), (1, 0), (1, 2), (2, 0)] {
+        for (model, effort) in [(0, 0), (0, 1), (1, 0), (1, 2), (2, 0), (3, 0), (4, 0)] {
             let now = Instant::now();
             let backend = open(root, model, gpu).unwrap();
             println!("{} {backend} load {:?}", MODELS[model], now.elapsed());

@@ -11,10 +11,22 @@ Open **Emancipated** from Start. Choose a model in the top left, enter a prompt,
 | Qwen3 8B (default) | 5.23 GB | Direct answer | 384 thinking tokens | 1,536 thinking tokens |
 | Qwen3 4B Thinking 2507 | 2.50 GB | 128 thinking tokens | 512 thinking tokens | 1,536 thinking tokens |
 | Microsoft Phi-4 Mini Instruct | 2.49 GB | Concise | Explanatory | Detailed |
+| Qwen2.5-Coder 7B Instruct | 4.68 GB | Concise | Explanatory | Detailed |
+| SmolLM2 1.7B Instruct | 1.82 GB | Concise | Explanatory | Detailed |
 
-The effort slider also sets answer limits of 1,024, 2,048 or 3,072 tokens. These are upper bounds. More effort may improve complex answers but does not guarantee accuracy. Phi uses instructions and answer limits. The Qwen reasoning budgets are enforced by closing the thinking section when it reaches the cap. Reasoning text is not part of saved chat history. The displayed rate counts generated tokens, including thinking, after prompt evaluation.
+The effort slider also sets answer limits of 1,024, 2,048 or 3,072 tokens. These are upper bounds. More effort may improve complex answers but does not guarantee accuracy. Phi, Qwen2.5 and SmolLM2 use instructions and answer limits. The Qwen3 reasoning budgets are enforced by closing the thinking section when it reaches the cap. Reasoning text is not part of saved chat history. The displayed rate counts generated tokens, including thinking, after prompt evaluation.
 
 Only one model is loaded at a time. It stays warm for three minutes after a request. The engine tries CUDA, partial offload and then CPU. Context is 8,192 tokens shared between instructions, memory, recent turns and the new response. Up to 24 turns are included. The app marks replies when older turns were omitted. Switching models within a chat includes recent conversation text.
+
+## Model manager
+
+Open **Models** in the sidebar or click the current model above the chat. Five models are included in the installation. Two more, Qwen2.5 1.5B and Qwen2.5 7B, can be installed separately. The catalog uses fixed releases and prompt formats. It does not support arbitrary GGUFs or custom URLs.
+
+1. Choose **Install +** on an available model in a regular session.
+2. Choose **Local file** to select the matching GGUF on disk, or **Download** to request that release from the Ollama registry. The download uses Windows curl over HTTPS and shares your IP address and the requested file identifier with the registry and its distribution hosts. Chat content is never supplied to curl.
+3. Leave the app open until the size and SHA-256 checks finish. Choose **Select** to use the model. Insufficient disk space, a different quantization or a corrupted file will prevent installation.
+
+Installed models work without internet access. Incognito only shows installed choices. Normal and incognito sessions use the same model weights and separate message histories. The light and dark palettes, Archivo display text, Inter body text and Cascadia Mono controls follow Passivity’s Ask AI page.
 
 ## Privacy and limits
 
@@ -26,7 +38,7 @@ Only one model is loaded at a time. It stays warm for three minutes after a requ
 
 ## Build and install
 
-Use Windows x64, a recent Rust stable MSVC toolchain, Visual Studio C++ Build Tools with the Windows SDK, PowerShell 7 and curl.exe. For GPU acceleration use a CUDA 13.5 compatible NVIDIA driver. Allow roughly 15 GB of free space plus build caches, more when hard links are unavailable. Tested on an RTX 3070 Ti with 8 GB VRAM.
+Use Windows x64, a recent Rust stable MSVC toolchain, Visual Studio C++ Build Tools with the Windows SDK, PowerShell 7 and curl.exe. For GPU acceleration use a CUDA 13.5 compatible NVIDIA driver. Allow roughly 22 GB of free space plus build caches, more when hard links are unavailable. Tested on an RTX 3070 Ti with 8 GB VRAM.
 
 From the repository directory in PowerShell run
 
@@ -46,8 +58,10 @@ cargo test --release --locked --offline smoke -- --ignored --nocapture
 .\install.ps1 -Prepared
 ```
 
-The smoke test loads all three real models and requires CUDA. Close the installed app before reinstalling. To uninstall, close the app and remove the install folder and its shortcuts. The separate local data folder contains your history. Preserve it if you want to keep the chats.
+The smoke test loads the five bundled models and requires CUDA. The separate ignored download_and_verify test fetches a temporary 0.99 GB file and removes it after verification. Close the installed app before reinstalling. If the original release is still running, the installer updates shortcuts to the versioned executable while leaving the existing session intact. To uninstall, close the app and remove the install folder and its shortcuts. The separate local data folder contains your history. Preserve it if you want to keep the chats.
 
 ## Upstream components
 
-[llama.cpp b13735](https://github.com/ggml-org/llama.cpp/releases/tag/b13735) supplies the matching headers and runtime. Models are standard quantized releases of [Qwen3 8B](https://huggingface.co/Qwen/Qwen3-8B), [Qwen3 4B Thinking](https://huggingface.co/Qwen/Qwen3-4B-Thinking-2507) and [Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct). Their upstream licenses are installed alongside the models. The app does not modify their training or remove safeguards.
+[llama.cpp b13735](https://github.com/ggml-org/llama.cpp/releases/tag/b13735) supplies the matching headers and runtime. Models are standard quantized releases of [Qwen3 8B](https://huggingface.co/Qwen/Qwen3-8B), [Qwen3 4B Thinking](https://huggingface.co/Qwen/Qwen3-4B-Thinking-2507), [Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct), [Qwen2.5-Coder 7B Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct) and [SmolLM2 1.7B Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct). Their upstream licenses are installed alongside the models. The app does not modify their training or remove safeguards.
+
+[Archivo](fonts/archivo-OFL.txt) and [Inter](fonts/inter-OFL.txt) are embedded under the SIL Open Font License. Their static weights were instantiated from the variable files used by Passivity. Cascadia Mono is read from the local Windows font directory when available.

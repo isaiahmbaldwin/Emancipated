@@ -11,6 +11,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Library {
+    #[serde(default)]
+    pub light: bool,
     pub chats: Vec<Chat>,
     pub memory: String,
     pub model: usize,
