@@ -298,3 +298,43 @@ pub fn message(ui: &mut Ui, s: &str, c: Palette) {
         code = !code;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // The style kit must keep showing the app's real colors.
+    #[test]
+    fn style_kit_matches() {
+        let css = include_str!("../style-kit/tokens.css").replace("\r\n", "\n");
+        let page = include_str!("../style-kit/index.html").replace("\r\n", "\n");
+        assert!(page.contains(&css), "index.html holds a copy of tokens.css");
+        let json = include_str!("../style-kit/tokens.json");
+        let json: serde_json::Value = serde_json::from_str(json).unwrap();
+        for (theme, light) in [("dark", false), ("light", true)] {
+            let c = palette(light);
+            let start = css.find(&format!("[data-theme=\"{theme}\"] {{")).unwrap();
+            let block = &css[start..start + css[start..].find('}').unwrap()];
+            for (name, color) in [
+                ("page", c.page),
+                ("card", c.card),
+                ("soft", c.soft),
+                ("fill", c.fill),
+                ("ink", c.ink),
+                ("dim", c.dim),
+                ("grid", c.grid),
+                ("edge", c.edge),
+                ("accent", c.accent),
+                ("pick", c.pick),
+                ("iris", c.iris),
+                ("iris_pick", c.iris_pick),
+                ("down", c.down),
+                ("warn", c.warn),
+            ] {
+                let hex = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
+                assert_eq!(json["color"][theme][name], hex, "{theme} {name}");
+                let line = format!("--{}: {hex};", name.replace('_', "-"));
+                assert!(block.contains(&line), "{theme} {line}");
+            }
+        }
+    }
+}

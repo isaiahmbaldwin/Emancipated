@@ -130,6 +130,10 @@ Remove-Item "$env:LOCALAPPDATA\Microsoft\Windows\Explorer\iconcache*" -Force
 if (!(Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
 ```
 
+## Style kit
+
+Open [style-kit/index.html](style-kit/index.html) in a browser for the app's colors, type, spacing, components and icon recipe. [tokens.css](style-kit/tokens.css) and [tokens.json](style-kit/tokens.json) hold the same values for reuse. A test keeps the colors equal to the app's.
+
 ## Upstream components
 
 [llama.cpp b13735](https://github.com/ggml-org/llama.cpp/releases/tag/b13735) supplies the matching headers and runtime. [whisper.cpp b5907](https://github.com/ggml-org/whisper.cpp/releases/tag/b5907) supplies speech recognition in `runtime/whisper`. [sherpa-onnx v2.0.4](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4) with ONNX Runtime runs the Kokoro voices from `runtime/voice`. Models are standard quantized releases of [Qwen3 8B](https://huggingface.co/Qwen/Qwen3-8B), [Qwen3 4B Thinking](https://huggingface.co/Qwen/Qwen3-4B-Thinking-2507), [Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct), [Qwen2.5-Coder 7B Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct) and [SmolLM2 1.7B Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct). The uncensored builds are [qwen3-abliterated](https://ollama.com/huihui_ai/qwen3-abliterated), [qwen2.5-coder-abliterate](https://ollama.com/huihui_ai/qwen2.5-coder-abliterate) and [foundation-sec-abliterated](https://ollama.com/huihui_ai/foundation-sec-abliterated), the last based on [Foundation-Sec-8B](https://huggingface.co/fdtn-ai/Foundation-Sec-8B). Upstream licenses are installed alongside the models. The registry lists the same Apache 2.0 text for all three uncensored builds as for Qwen.

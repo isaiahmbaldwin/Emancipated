@@ -1,0 +1,101 @@
+/* Emancipated design tokens. Dark by default. Set data-theme="light" for light and
+   data-mode="incognito" for the purple accent, on <html> or any container. */
+:root, [data-theme="dark"] {
+  --page: #0c0c0f;
+  --card: #151519;
+  --soft: #1d1d23;
+  --fill: #2a2a31;
+  --ink: #f3f2ef;
+  --dim: #9a9aa2;
+  --grid: #232329;
+  --edge: #3a3a43;
+  --accent: #ff7a1a;
+  --pick: #ff7a1a;
+  --iris: #b07cff;
+  --iris-pick: #b07cff;
+  --down: #ff6b60;
+  --warn: #ffc24d;
+}
+[data-theme="light"] {
+  --page: #f6f6f3;
+  --card: #ffffff;
+  --soft: #eeeeea;
+  --fill: #e1e1dc;
+  --ink: #141414;
+  --dim: #5c5c63;
+  --grid: #e4e4df;
+  --edge: #c9c9c3;
+  --accent: #e4610a;
+  --pick: #ff8a3a;
+  --iris: #7c3aed;
+  --iris-pick: #b794f6;
+  --down: #bf2018;
+  --warn: #9a6a00;
+}
+[data-mode="incognito"] {
+  --accent: var(--iris);
+  --pick: var(--iris-pick);
+}
+:root {
+  --font-body: "Inter", "Segoe UI", sans-serif;
+  --font-display: "Archivo", "Inter", sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, monospace;
+  --size-display: 48px;
+  --size-title: 22px;
+  --size-choice: 15px;
+  --size-message: 15.5px;
+  --size-body: 15px;
+  --size-note: 13px;
+  --size-button: 12.5px;
+  --size-label: 12px;
+  --space-gap: 8px;
+  --space-button-x: 14px;
+  --space-button-y: 9px;
+  --space-choice-x: 12px;
+  --space-choice-y: 10px;
+  --space-dialog: 22px;
+  --space-page: 32px;
+  --line: 1px;
+  --radius: 0;
+}
+
+/* Components */
+.em { background: var(--page); color: var(--ink); font: var(--size-body)/1.5 var(--font-body); }
+.em-label { font: var(--size-label)/1.4 var(--font-mono); text-transform: uppercase; letter-spacing: .06em; color: var(--accent); }
+.em-button {
+  font: var(--size-button)/1.4 var(--font-mono); text-transform: uppercase; letter-spacing: .04em;
+  padding: var(--space-button-y) var(--space-button-x); cursor: pointer;
+  background: var(--card); color: var(--ink); border: var(--line) solid var(--edge); border-radius: var(--radius);
+}
+.em-button:hover { background: var(--soft); color: var(--accent); border-color: var(--accent); }
+.em-button.primary { background: var(--ink); color: var(--page); border-color: var(--ink); }
+.em-button.active { background: var(--pick); color: #000; border-color: var(--pick); }
+.em-button.danger { background: var(--down); color: #000; border-color: var(--down); }
+.em-button:disabled { opacity: .45; cursor: default; pointer-events: none; }
+.em :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.em-input {
+  width: 100%; box-sizing: border-box; padding: 10px 12px; font: var(--size-body)/1.4 var(--font-body);
+  background: var(--page); color: var(--ink); border: var(--line) solid var(--edge); border-radius: var(--radius);
+}
+.em-input::placeholder { color: var(--dim); opacity: 1; }
+.em-input:focus { border-color: var(--accent); outline: none; }
+.em-card { background: var(--card); border: var(--line) solid var(--edge); border-radius: var(--radius); padding: var(--space-choice-x); }
+/* A choice in a group: <label class="em-choice"><input type="radio"><b>Name</b><span>Detail</span></label> */
+.em-choice { position: relative; display: block; cursor: pointer; background: var(--card); border: var(--line) solid var(--edge); padding: var(--space-choice-y) var(--space-choice-x); }
+.em-choice input { position: absolute; opacity: 0; }
+.em-choice b { display: block; font: 600 var(--size-choice)/1.4 var(--font-display); }
+.em-choice span { font-size: var(--size-note); color: var(--dim); }
+.em-choice:has(:checked) { background: var(--soft); border-color: var(--accent); }
+.em-choice:has(:checked) b { color: var(--accent); }
+.em-choice:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* A two-way switch: labels with radios side by side. */
+.em-toggle { display: inline-flex; border: var(--line) solid var(--edge); }
+.em-toggle label { position: relative; font: var(--size-button)/1.4 var(--font-mono); text-transform: uppercase; padding: 6px 12px; color: var(--dim); cursor: pointer; }
+.em-toggle input { position: absolute; opacity: 0; }
+.em-toggle label:has(:checked) { background: var(--pick); color: #000; }
+.em-toggle label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* A stepped slider: a line, square stops and a square handle. Set --at to the value in percent. */
+.em-slider { appearance: none; width: 110px; height: 20px; margin: 0; cursor: pointer; border-radius: 0;
+  background: conic-gradient(var(--dim) 0 0) 50% 50%/5px 5px no-repeat, conic-gradient(var(--dim) 0 0) 100% 50%/5px 5px no-repeat, linear-gradient(var(--accent) 0 0) 0 50%/var(--at, 0%) 2px no-repeat, linear-gradient(var(--edge) 0 0) 50% 50%/100% 2px no-repeat; }
+.em-slider::-webkit-slider-thumb { appearance: none; width: 10px; height: 10px; background: var(--accent); border: 0; border-radius: 0; }
+.em-slider::-moz-range-thumb { width: 10px; height: 10px; background: var(--accent); border: 0; border-radius: 0; }
