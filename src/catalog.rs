@@ -252,8 +252,49 @@ pub struct Catalog {
     // Set once when a custom download verifies; the UI commits it to the library.
     pub finished_custom: Option<CustomModel>,
     task: Option<Transfer>,
+    // Catalog models still to install.
+    queue: Vec<usize>,
+    removing: Option<mpsc::Receiver<Result<(), String>>>,
 }
 impl Catalog {
+    /// Install every catalog model that is missing, one after the other.
+    pub fn start_all(&mut self) {
+        self.queue = (0..MODELS.len())
+            .filter(|&i| !self.ready[i])
+            .rev()
+            .collect();
+        self.next_queued();
+    }
+    fn next_queued(&mut self) {
+        while !self.running()
+            && let Some(i) = self.queue.pop()
+        {
+            self.start(i, None);
+        }
+    }
+    /// Delete a model file once nothing has it open any more.
+    pub fn remove(&mut self, file: String) {
+        let (tx, result) = mpsc::channel();
+        let path = self.folder.join(&file);
+        self.queue.clear();
+        std::thread::spawn(move || {
+            let mut gone = Ok(());
+            for _ in 0..50 {
+                gone = fs::remove_file(&path);
+                match &gone {
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    _ => break,
+                }
+            }
+            let _ = tx.send(match gone {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            });
+        });
+        self.removing = Some(result);
+    }
     pub fn refresh(&mut self) {
         self.ready = MODELS.map(|m| self.has(m.file, m.bytes));
     }
@@ -347,6 +388,17 @@ impl Catalog {
         });
     }
     pub fn poll(&mut self, ctx: &eframe::egui::Context) {
+        if let Some(Ok(r)) = self.removing.as_ref().map(mpsc::Receiver::try_recv) {
+            self.note = match r {
+                Ok(()) => "Model removed.".into(),
+                Err(e) => format!("Could not remove the model: {e}"),
+            };
+            self.removing = None;
+            self.refresh();
+        }
+        if self.removing.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         let mut next = false;
         if let Some(t) = &self.task {
             match t.result.try_recv() {
@@ -364,7 +416,10 @@ impl Catalog {
                     self.note = format!("{} verified and installed.", t.label);
                     self.finished_custom = t.custom.clone();
                 }
-                Ok(Err(e)) => self.note = e,
+                Ok(Err(e)) => {
+                    self.queue.clear();
+                    self.note = e;
+                }
                 Err(_) => self.note = "Installer stopped.".into(),
             }
             self.task = None;
@@ -372,6 +427,7 @@ impl Catalog {
             if next {
                 self.start_speech();
             }
+            self.next_queued();
         }
     }
 }

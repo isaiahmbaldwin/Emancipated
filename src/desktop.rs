@@ -23,7 +23,19 @@ unsafe extern "C" {
     fn desk_yield();
     fn desk_front() -> usize;
     fn desk_open(target: *const u16) -> bool;
-    fn desk_mark(x: i32, y: i32, r: i32, ms: i32, color: u32, label: *const u16);
+    #[allow(clippy::too_many_arguments)]
+    fn desk_draw(
+        kind: i32,
+        x: i32,
+        y: i32,
+        tx: i32,
+        ty: i32,
+        ms: i32,
+        color: u32,
+        text: *const u16,
+    );
+    fn desk_undraw();
+    fn desk_has_app(name: *const u16) -> bool;
     fn desk_confirm(what: *const u16) -> bool;
 }
 
@@ -158,10 +170,40 @@ pub fn step_back() {
 pub fn open(target: &str) -> bool {
     unsafe { desk_open(wide(target).as_ptr()) }
 }
+const ORANGE: u32 = 0x00ff_7a1a;
 /// Circle a point on screen for a moment. Clicks go through it.
-pub fn mark((x, y): (i32, i32), r: i32, ms: i32, label: &str) {
-    const ORANGE: u32 = 0x001a_7aff; // 0x00bbggrr
-    unsafe { desk_mark(x, y, r, ms, ORANGE, wide(label).as_ptr()) }
+pub fn mark((x, y): (i32, i32), r: i32, ms: i32) {
+    unsafe { desk_draw(0, x, y, r, 0, ms, ORANGE, wide("").as_ptr()) }
+}
+/// Drawings for the user, above every window. Clicks go through them and
+/// screenshots leave them out.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Draw {
+    /// Around `from`, with the radius in `to`.
+    Circle,
+    Arrow,
+    Box,
+    /// A card with text.
+    Note,
+    /// A card that stays until `clear`.
+    Ask,
+}
+pub fn draw(kind: Draw, from: (i32, i32), to: (i32, i32), text: &str) {
+    // Long enough to read twice.
+    let ms = match kind {
+        Draw::Ask => 0,
+        _ => 5000 + 70 * text.chars().count().min(400) as i32,
+    };
+    let text = wide(&text.replace("**", ""));
+    let (kind, r) = (kind as i32, to);
+    unsafe { desk_draw(kind, from.0, from.1, r.0, r.1, ms, ORANGE, text.as_ptr()) }
+}
+pub fn clear() {
+    unsafe { desk_undraw() }
+}
+/// Whether an installed app has this name. Learns the list of apps when first asked.
+pub fn has_app(name: &str) -> bool {
+    unsafe { desk_has_app(wide(name).as_ptr()) }
 }
 /// Ask in a system dialog, for callers without a window of their own.
 pub fn confirm(what: &str) -> bool {

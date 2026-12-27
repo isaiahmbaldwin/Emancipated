@@ -2,9 +2,11 @@
 use eframe::egui::{self, *};
 use emancipated::agent::Approval;
 use emancipated::catalog::{self, Catalog, CustomModel, MODELS, Source, Template};
+use emancipated::cloud::{PLAN, plan};
 use emancipated::desktop;
 use emancipated::engine::{self, Event as Reply, Job, Spec, Step, Tools, Turn, cap};
 use emancipated::freedom::{self, Brain, CLOUD, LOCAL};
+use emancipated::learned::Learned;
 use emancipated::style::{self, *};
 use emancipated::vault::{Chat, Library, Vault};
 use emancipated::voice::{self, Mode, State, VOICES, Voice};
@@ -32,6 +34,7 @@ enum Dialog {
     About,
     Models,
     Install(usize),
+    Remove(usize),
     Custom,
     Settings,
     Voice,
@@ -42,6 +45,7 @@ enum Dialog {
 // Freedom mode turns the window into a small bar above the other apps.
 struct Free {
     session: freedom::Session,
+    learned: Arc<std::sync::Mutex<Learned>>,
     // Who said a line, for its color: the user, the model, or an action.
     log: Vec<(Line, String)>,
     status: String,
@@ -73,7 +77,7 @@ extern "C" fn summon() {
 }
 struct App {
     free: Option<Free>,
-    // Whether Claude Code and Codex were found when the dialog opened.
+    // Whether Claude Code and Codex were found when last looked for.
     clouds: [bool; 2],
     // How connecting another AI tool went, written by its thread.
     linked: Arc<std::sync::Mutex<String>>,
@@ -117,11 +121,21 @@ struct App {
     // The current reply is being read aloud, up to this offset in its text.
     reading: bool,
     spoken: usize,
+    // Where the user talked over the last answer. The rest was never heard.
+    cut: Option<usize>,
     held: bool,
     muted: bool,
     since: std::time::Instant,
     // Speaks samples in the voice picker when no call is on.
     preview: Option<Voice>,
+    // Turns speech into text for the message box, or into Freedom tasks.
+    mic: Option<Voice>,
+    // Send the message once the last words have been written down.
+    send_heard: bool,
+    // The chat a right click was for.
+    pick: usize,
+    // The coming name of a chat that still has this one.
+    naming: Option<(mpsc::Receiver<String>, String)>,
 }
 impl App {
     fn new(ctx: &Context, root: PathBuf, dir: PathBuf) -> Self {
@@ -133,6 +147,7 @@ impl App {
         apply_theme(ctx, app.data.light, app.pal().accent);
         app.catalog.folder = folder;
         app.catalog.refresh();
+        app.find_clouds();
         if !app.model_ready(app.model) {
             app.model = (0..app.model_count())
                 .find(|&i| app.model_ready(i))
@@ -152,7 +167,7 @@ impl App {
             ),
         };
         let limited = vault.is_none();
-        let count = MODELS.len() + data.custom.len();
+        let last = MODELS.len() + data.custom.len() - 1;
         Self {
             catalog: Catalog::default(),
             owner: 0,
@@ -161,7 +176,7 @@ impl App {
             vault,
             active: None,
             private: limited.then(Chat::default),
-            model: data.model.min(count - 1),
+            model: known(data.model, last),
             effort: data.effort.min(2),
             data,
             tx,
@@ -190,12 +205,17 @@ impl App {
             muted: false,
             since: std::time::Instant::now(),
             preview: None,
+            mic: None,
+            send_heard: false,
+            pick: 0,
+            naming: None,
             free: None,
             clouds: [false; 2],
             linked: Default::default(),
             heard: String::new(),
             reading: false,
             spoken: 0,
+            cut: None,
             held: false,
         }
     }
@@ -211,16 +231,31 @@ impl App {
     fn model_count(&self) -> usize {
         MODELS.len() + self.data.custom.len()
     }
+    fn find_clouds(&mut self) {
+        self.clouds = [
+            freedom::claude_exe().is_some(),
+            freedom::codex_exe().is_some(),
+        ];
+    }
     fn custom(&self, i: usize) -> Option<&CustomModel> {
         i.checked_sub(MODELS.len())
             .and_then(|k| self.data.custom.get(k))
     }
     fn model_name(&self, i: usize) -> String {
+        if let Some(i) = plan(i) {
+            return CLOUD[i].name.into();
+        }
+        let i = known(i, self.model_count() - 1);
         self.custom(i)
             .map(|m| m.name.clone())
             .unwrap_or_else(|| MODELS[i].name.into())
     }
     fn model_detail(&self, i: usize) -> String {
+        if let Some(p) = plan(i) {
+            let b = &CLOUD[p];
+            let ready = self.model_ready(i);
+            return if ready { b.detail } else { missing(b.claude) }.into();
+        }
         self.custom(i)
             .map(|m| m.detail.clone())
             .unwrap_or_else(|| MODELS[i].detail.into())
@@ -233,12 +268,17 @@ impl App {
         }
     }
     fn model_ready(&self, i: usize) -> bool {
+        if let Some(i) = plan(i) {
+            return self.clouds[usize::from(!CLOUD[i].claude)];
+        }
         match self.custom(i) {
             Some(m) => self.catalog.has(&m.file, m.bytes),
             None => self.catalog.ready[i],
         }
     }
+    // For a model on this PC. One from a plan has no file here.
     fn spec(&self, i: usize) -> Spec {
+        let i = if plan(i).is_some() { 0 } else { i };
         match self.custom(i) {
             Some(m) => Spec {
                 name: m.name.clone(),
@@ -322,9 +362,11 @@ impl App {
         &mut self.data.chats[self.active.unwrap()]
     }
     fn save(&mut self) {
-        if self.private.is_some() {
-            return;
+        if self.private.is_none() {
+            self.store();
         }
+    }
+    fn store(&mut self) {
         self.data.model = self.model;
         self.data.effort = self.effort;
         self.unsaved = self
@@ -351,9 +393,10 @@ impl App {
                     s.result.zeroize();
                 }
             }
-            self.model = self.data.model.min(self.model_count() - 1);
+            self.model = known(self.data.model, self.model_count() - 1);
             self.effort = self.data.effort.min(2);
         }
+        self.cut = None;
         self.reset_input(ctx);
         // Speech recorded in this chat must not land in the next one.
         self.stop_voice();
@@ -365,8 +408,15 @@ impl App {
         self.filter.clear();
         self.generation += 1;
         if let Some(t) = self.chat().and_then(|c| c.turns.last()) {
-            (self.model, self.effort) = (t.model.min(self.model_count() - 1), t.effort.min(2));
+            let model = known(t.model, self.model_count() - 1);
+            (self.model, self.effort) = (model, t.effort.min(2));
         } else if private {
+            // Nothing said in incognito goes to a company.
+            if plan(self.model).is_some() {
+                self.model = (0..self.model_count())
+                    .find(|&i| self.model_ready(i))
+                    .unwrap_or(1);
+            }
             // Fresh incognito chats default to an uncensored model when installed.
             if let Some(u) = [7usize, 9, 8].into_iter().find(|&i| self.catalog.ready[i]) {
                 self.model = u;
@@ -387,19 +437,18 @@ impl App {
         if q.is_empty() {
             return;
         }
+        let cloud = plan(self.model);
+        if cloud.is_some() && self.private.is_some() {
+            self.notice = "Incognito only uses models on this PC.".into();
+            return;
+        }
         self.reset_input(ctx);
         self.notice.clear();
         if self.private.is_none() {
             let c = match self.active {
                 Some(i) => self.data.chats.remove(i),
                 None => Chat {
-                    title: q
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(60)
-                        .collect(),
+                    title: first_title(&q),
                     agent: self.agent,
                     ..Default::default()
                 },
@@ -435,7 +484,7 @@ impl App {
         });
         let job = Job {
             turns: turns[turns.len().saturating_sub(25)..].to_vec(),
-            memory: if self.private.is_some() {
+            memory: if self.private.is_some() || cloud.is_some() {
                 String::new()
             } else {
                 self.data.memory.clone()
@@ -445,6 +494,7 @@ impl App {
             tools,
             call: self.voice.is_some(),
             direct: None,
+            cloud,
         };
         self.approve = Some(approve);
         self.busy = self.tx.send(job).is_ok();
@@ -460,6 +510,7 @@ impl App {
         })
     }
     fn start_voice(&mut self, ctx: &Context) {
+        self.mic = None;
         let mode = if self.data.push_to_talk {
             Mode::PushToTalk
         } else {
@@ -467,9 +518,7 @@ impl App {
         };
         let voice = self.speech(ctx, mode);
         let fresh = self.chat().is_none_or(|c| c.turns.is_empty());
-        let hello = if self.free.is_some() {
-            "I'm listening."
-        } else if fresh {
+        let hello = if fresh {
             "Hey! What's on your mind?"
         } else {
             "Hey, I'm here. Go ahead."
@@ -479,7 +528,11 @@ impl App {
         self.muted = false;
         self.since = std::time::Instant::now();
         // Load the model while the greeting plays.
-        if !self.busy && self.free.is_none() && self.model_ready(self.model) {
+        self.warm_up();
+    }
+    // Get the model ready before it is asked something.
+    fn warm_up(&self) {
+        if !self.busy && self.model_ready(self.model) {
             let _ = self.tx.send(Job {
                 turns: Vec::new(),
                 call: true,
@@ -488,10 +541,151 @@ impl App {
                 stop: Default::default(),
                 tools: None,
                 direct: None,
+                cloud: plan(self.model),
             });
         }
     }
+    // Write down what the user says, until the button is pressed again.
+    fn toggle_mic(&mut self, ctx: &Context) {
+        if let Some(m) = &self.mic {
+            m.finish();
+        } else if !Voice::installed(&self.root) {
+            self.notice = "Voice files are missing. Reinstall the app.".into();
+        } else if self.catalog.speech_ready() {
+            self.notice.clear();
+            self.mic = Some(self.speech(ctx, Mode::Dictate));
+        } else if self.private.is_some() || self.free.is_some() {
+            self.notice = "Set up calls from a regular chat first.".into();
+        } else {
+            self.dialog = Some(Dialog::Voice);
+        }
+    }
+    // Speech for the message box, or for Freedom, which works on it in order.
+    fn take_dictation(&mut self, ctx: &Context) {
+        while let Some(e) = self.mic.as_ref().and_then(|v| v.events.try_recv().ok()) {
+            match e {
+                voice::Event::Heard(t) if self.free.is_some() => self.tell_freedom(&t),
+                voice::Event::Heard(t) => {
+                    if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
+                        self.input.push(' ');
+                    }
+                    self.input.push_str(&t);
+                    // Typing goes on after the new words.
+                    ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(Id::new("draft")));
+                    self.focus = true;
+                }
+                voice::Event::Error(e) => {
+                    self.mic = None;
+                    self.notice = e;
+                }
+                voice::Event::Done => {
+                    self.mic = None;
+                    if std::mem::take(&mut self.send_heard) {
+                        self.submit(ctx, false);
+                    }
+                }
+                voice::Event::Barge(_) => {}
+            }
+        }
+        if self.mic.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
+    }
+    // Ask for a short name once a new chat has its first answer.
+    fn name_chat(&mut self, ctx: &Context) {
+        if self.private.is_some() || self.voice.is_some() || self.naming.is_some() {
+            return;
+        }
+        let Some(chat) = self.chat() else { return };
+        let Some(t) = chat.turns.first().filter(|t| !t.answer.is_empty()) else {
+            return;
+        };
+        if chat.turns.len() > 3 || chat.title != first_title(&t.user) {
+            return;
+        }
+        let model = known(t.model, self.model_count() - 1);
+        // It has just been used, so it is still in memory.
+        let (tx, wake, local) = (self.tx.clone(), ctx.clone(), self.spec(model));
+        let (name, file) = (local.name, local.file);
+        let (template, budget) = (local.template, local.budget);
+        let spec = move || Spec {
+            name: name.clone(),
+            file: file.clone(),
+            template,
+            budget,
+        };
+        let name = engine::name_chat(tx, t, spec, move || wake.request_repaint());
+        self.naming = Some((name, chat.title.clone()));
+    }
+    fn take_name(&mut self) {
+        let Some((rx, old)) = &self.naming else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(name) => {
+                // It may have been renamed, moved or deleted since.
+                if let Some(c) = self.data.chats.iter_mut().find(|c| c.title == *old) {
+                    c.title = name;
+                    self.store();
+                }
+                self.naming = None;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => self.naming = None,
+            Err(_) => {}
+        }
+    }
+    fn delete_chat(&mut self, ctx: &Context, i: usize) {
+        if i >= self.data.chats.len() || self.busy && self.active == Some(i) {
+            return;
+        }
+        self.data.chats.remove(i);
+        match self.active {
+            Some(a) if a == i => self.switch(ctx, false, None),
+            Some(a) if a > i => self.active = Some(a - 1),
+            _ => {}
+        }
+        self.store();
+    }
+    // Take a model off this PC. The app can download its own again.
+    fn remove_model(&mut self, i: usize) {
+        let file = self.spec(i).file;
+        // Its file is in use while it is loaded.
+        let mut empty = self.spec(i);
+        empty.file.clear();
+        let _ = self.tx.send(Job {
+            turns: Vec::new(),
+            call: false,
+            memory: String::new(),
+            spec: empty,
+            stop: Default::default(),
+            tools: None,
+            direct: None,
+            cloud: None,
+        });
+        if self.model == i {
+            let other = (0..self.model_count()).find(|&m| m != i && self.model_ready(m));
+            self.model = other.unwrap_or(1);
+        }
+        if let Some(k) = i.checked_sub(MODELS.len()) {
+            self.data.custom.remove(k);
+            let shift = |m: &mut usize| *m -= usize::from(*m > i && *m < PLAN);
+            for t in self.data.chats.iter_mut().flat_map(|c| &mut c.turns) {
+                shift(&mut t.model);
+            }
+            shift(&mut self.model);
+            if self.data.brain > LOCAL + i {
+                self.data.brain -= 1;
+            }
+        }
+        if self.data.brain == LOCAL + i {
+            self.data.brain = 0;
+        }
+        self.catalog.remove(file);
+        self.store();
+    }
     fn stop_voice(&mut self) {
+        self.mic = None;
+        self.send_heard = false;
         self.voice = None;
         self.heard.zeroize();
         self.reading = false;
@@ -501,6 +695,9 @@ impl App {
         if self.voice.is_some() {
             self.interrupt();
             self.stop_voice();
+            if !self.busy {
+                self.name_chat(ctx);
+            }
         } else if !Voice::installed(&self.root) {
             self.notice = "Voice files are missing. Reinstall the app.".into();
         } else if self.catalog.speech_ready() {
@@ -571,7 +768,21 @@ impl App {
     fn listen(&mut self, ctx: &Context) {
         while let Some(e) = self.voice.as_ref().and_then(|v| v.events.try_recv().ok()) {
             match e {
-                voice::Event::Barge => self.interrupt(),
+                voice::Event::Barge(unsaid) => {
+                    self.interrupt();
+                    // The model should know which words were never heard.
+                    if self.spoken > 0
+                        && let Some(t) = self.chat().and_then(|c| c.turns.last())
+                        && t.steps.is_empty()
+                    {
+                        let to = self.spoken.saturating_sub(unsaid).min(t.answer.len());
+                        let to = t.answer.floor_char_boundary(to);
+                        if unsaid > 0 || to < t.answer.len() {
+                            self.cut = Some(to);
+                        }
+                    }
+                }
+                voice::Event::Done => self.stop_voice(),
                 voice::Event::Heard(t) => {
                     if !self.heard.is_empty() {
                         self.heard.push(' ');
@@ -595,9 +806,15 @@ impl App {
         }
         self.read_aloud(!self.busy);
         self.reading &= self.busy;
-        if self.free.is_some() {
-            let said = std::mem::take(&mut self.heard);
-            self.tell_freedom(&said);
+        self.take_dictation(ctx);
+        if !self.busy
+            && let Some(to) = self.cut.take()
+            && let Some(t) = self.chat().and_then(|c| c.turns.last())
+            && to < t.answer.len()
+        {
+            let t = self.chat_mut().turns.last_mut().unwrap();
+            t.answer.truncate(to);
+            t.answer = format!("{}…", t.answer.trim_end());
         }
         // Never treat speech as an answer to an approval: leave it as a draft.
         if !self.heard.is_empty() && self.dialog.is_none() && (!self.busy || self.asking) {
@@ -635,10 +852,7 @@ impl App {
             self.notice = "Freedom mode is off in Incognito. Leave it first.".into();
             return;
         }
-        self.clouds = [
-            freedom::claude_exe().is_some(),
-            freedom::codex_exe().is_some(),
-        ];
+        self.find_clouds();
         self.dialog = Some(Dialog::Freedom);
     }
     fn begin_freedom(&mut self, ctx: &Context) {
@@ -647,7 +861,7 @@ impl App {
         self.input.clear();
         let which = self.data.brain;
         let make: Box<dyn Fn() -> Result<Brain, String> + Send> = match which.checked_sub(LOCAL) {
-            None => Box::new(move || Brain::cloud(&CLOUD[which.min(CLOUD.len() - 1)])),
+            None => Box::new(move || Brain::freedom(&CLOUD[which.min(CLOUD.len() - 1)])),
             Some(i) => {
                 let (tx, i) = (self.tx.clone(), i.min(self.model_count() - 1));
                 let (name, file) = (self.spec(i).name, self.spec(i).file);
@@ -664,7 +878,14 @@ impl App {
             }
         };
         let wake = ctx.clone();
-        let session = freedom::Session::begin(make, self.data.auto, move || wake.request_repaint());
+        let learned = Arc::new(std::sync::Mutex::new(self.data.learned.clone()));
+        let session = freedom::Session::begin(
+            make,
+            self.data.auto,
+            learned.clone(),
+            which >= LOCAL,
+            move || wake.request_repaint(),
+        );
         let (old, screen) = ctx.input(|i| {
             let v = i.viewport();
             (
@@ -673,6 +894,7 @@ impl App {
             )
         });
         self.free = Some(Free {
+            learned,
             session,
             log: Vec::new(),
             status: String::new(),
@@ -691,6 +913,9 @@ impl App {
             ViewportCommand::Focus,
         ] {
             ctx.send_viewport_cmd(c);
+        }
+        if self.data.free_mic && self.catalog.speech_ready() {
+            self.toggle_mic(ctx);
         }
     }
     fn end_freedom(&mut self, ctx: &Context) {
@@ -729,14 +954,11 @@ impl App {
         free.status = "Looking".into();
     }
     fn tick_freedom(&mut self) {
-        let voice = self.voice.as_ref();
         let Some(free) = &mut self.free else { return };
+        let mut done = false;
         while let Ok(e) = free.session.events.try_recv() {
             match e {
                 Reply::Text(t) => {
-                    if let Some(v) = voice {
-                        v.say(&voice::speakable(&t, 0, true).0, self.data.voice);
-                    }
                     free.log.push((Line::Freedom, t));
                     free.status = "Working".into();
                 }
@@ -748,9 +970,6 @@ impl App {
                 Reply::Ask => {
                     free.asking = true;
                     free.status = "Needs your approval".into();
-                    if let Some(v) = voice {
-                        v.say("Is this okay? Please check the screen.", self.data.voice);
-                    }
                     continue;
                 }
                 Reply::Status(s) => free.status = s,
@@ -760,6 +979,7 @@ impl App {
                     }
                     free.busy = false;
                     free.status.clear();
+                    done = true;
                 }
                 _ => {}
             }
@@ -767,13 +987,17 @@ impl App {
         }
         let extra = free.log.len().saturating_sub(200);
         free.log.drain(..extra);
+        if done {
+            self.data.learned = free.learned.lock().unwrap().clone();
+            self.save();
+        }
     }
     fn freedom_bar(&mut self, ui: &mut Ui) {
         let c = self.pal();
         let ctx = ui.ctx().clone();
         let r = ui.max_rect();
         let p = ui.painter().clone();
-        let voice = self.voice.as_ref().map(|v| (v.state(), v.level()));
+        let voice = self.mic.as_ref().map(|v| (v.state(), v.level()));
         let name = self.brain_name(self.data.brain).to_uppercase();
         p.rect_filled(r, 0, c.card);
         outline(&p, r, c.accent);
@@ -799,8 +1023,7 @@ impl App {
         );
         let state = match voice.map(|v| v.0) {
             _ if !free.status.is_empty() => free.status.to_uppercase(),
-            Some(State::Loading) => "CONNECTING".into(),
-            Some(State::Hearing | State::Ready) if !self.data.push_to_talk => "LISTENING".into(),
+            Some(_) => "LISTENING".into(),
             _ => name,
         };
         p.text(
@@ -820,26 +1043,20 @@ impl App {
         let exit = top(ui, "free-exit", "EXIT", 56.).on_hover_text("Back to Emancipated");
         let small = top(ui, "free-min", "—", 34.).on_hover_text("Minimize");
         let brain = top(ui, "free-brain", "BRAIN", 62.).on_hover_text("Choose what runs Freedom");
-        let label = match voice {
-            Some(_) if self.data.push_to_talk => "HOLD",
-            Some(_) => "MIC ON",
-            None => "VOICE",
-        };
-        let mic = top(ui, "free-mic", label, 68.).on_hover_text("Talk instead of typing");
-        if self.voice.is_some() && self.data.push_to_talk {
-            self.hold(mic.is_pointer_button_down_on());
-            if mic.secondary_clicked() {
-                self.stop_voice();
-            }
-        } else if mic.clicked() {
-            if !self.catalog.speech_ready() {
-                self.free.as_mut().unwrap().log.push((
-                    Line::Freedom,
-                    "Set up calls in the main window first. That installs the speech models."
-                        .into(),
-                ));
-            } else {
-                self.toggle_voice(&ctx);
+        let label = if voice.is_some() { "MIC ON" } else { "MIC" };
+        let mic = top(ui, "free-mic", label, 68.)
+            .on_hover_text("Talk instead of typing. Keep talking while it works");
+        if voice.is_some() {
+            outline(&p, mic.rect, c.accent);
+        }
+        if mic.clicked() {
+            self.toggle_mic(&ctx);
+            self.data.free_mic = voice.is_none() && self.mic.is_some();
+            self.save();
+            if !self.notice.is_empty() {
+                let note = std::mem::take(&mut self.notice);
+                let free = self.free.as_mut().unwrap();
+                free.log.push((Line::Freedom, note));
             }
         }
         let foot = rect(r.left() + 10., r.bottom() - 48., r.width() - 20., 38.);
@@ -859,7 +1076,8 @@ impl App {
                 if free.log.is_empty() {
                     ui.label(text(
                         "Tell it what to do on this PC. It works in your real apps with the mouse \
-                         and keyboard. Move the mouse to pause it. Press Esc twice to stop. \
+                         and keyboard, and never talks back. Say or type the next thing while it \
+                         works. Move the mouse to pause it. Press Esc twice to stop. \
                          Ctrl + Shift + Space opens it from anywhere.",
                         14.,
                         c.dim,
@@ -905,7 +1123,7 @@ impl App {
                 .font(FontId::proportional(15.))
                 .hint_text(text(
                     if busy {
-                        "Add something…"
+                        "What next?"
                     } else {
                         "What should I do?"
                     },
@@ -929,7 +1147,6 @@ impl App {
         );
         if stop && hit.clicked() {
             self.free.as_ref().unwrap().session.stop();
-            self.hush();
         } else if hit.clicked() || enter {
             let task = std::mem::take(&mut self.input);
             self.tell_freedom(&task);
@@ -950,7 +1167,7 @@ impl App {
                 self.open_freedom();
             }
         }
-        if busy || self.voice.is_some() {
+        if busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
         }
     }
@@ -999,13 +1216,8 @@ impl App {
         ui.label(text("With Claude or ChatGPT, pictures of your screen and the text of your requests go to that company under your own account. Close anything you do not want seen. Local models send nothing.",13.,c.dim));
         ui.label(text("WHAT RUNS IT", 12., c.accent).font(mono(12.)));
         for (i, b) in CLOUD.iter().enumerate() {
-            let chatgpt = b.detail.contains("ChatGPT");
-            let ready = self.clouds[usize::from(chatgpt)];
-            let detail = match (ready, chatgpt) {
-                (true, _) => b.detail,
-                (_, false) => "Install Claude Code and sign in with your plan",
-                (_, true) => "Install the ChatGPT app and sign in with your plan",
-            };
+            let ready = self.model_ready(PLAN + i);
+            let detail = if ready { b.detail } else { missing(b.claude) };
             if option(ui, self.data.brain == i, b.name, detail, c) && ready {
                 self.data.brain = i;
                 self.save();
@@ -1027,6 +1239,39 @@ impl App {
                 }
             }
         }
+        let known = &self.data.learned;
+        ui.label(text("WHAT IT HAS LEARNED", 12., c.accent).font(mono(12.)));
+        ui.label(text(format!("{} tasks and {} notes about you, encrypted on this PC. A task it knows is done faster, and a simple one at once. What a local model learned is never shown to Claude or ChatGPT.",known.skills.len(),known.notes.len()),13.,c.dim));
+        let mut gone = None;
+        ScrollArea::vertical()
+            .id_salt("learned")
+            .max_height(150.)
+            .show(ui, |ui| {
+                let notes = known.notes.iter().map(|n| (&n.text, n.local));
+                let skills = known.skills.iter().rev().map(|s| (&s.task, s.local));
+                for (i, (line, local)) in notes.chain(skills).enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("FORGET").clicked() {
+                            gone = Some(i);
+                        }
+                        let place = if local { " · local only" } else { "" };
+                        let line = cap(line.replace('\n', " "), 90);
+                        ui.label(text(format!("{line}{place}"), 13., c.ink));
+                    });
+                }
+            });
+        let known = &mut self.data.learned;
+        let empty = known.notes.is_empty() && known.skills.is_empty();
+        if !empty && ui.button("FORGET EVERYTHING").clicked() {
+            *known = Learned::default();
+            self.save();
+        } else if let Some(i) = gone {
+            match i.checked_sub(known.notes.len()) {
+                None => _ = known.notes.remove(i),
+                Some(k) => _ = known.skills.remove(known.skills.len() - 1 - k),
+            }
+            self.save();
+        }
     }
     fn decide(&mut self, choice: Approval) {
         self.always |= choice == Approval::Always;
@@ -1036,7 +1281,7 @@ impl App {
             let _ = tx.send(choice);
         }
     }
-    fn tick(&mut self) {
+    fn tick(&mut self, ctx: &Context) {
         while self.busy {
             match self.rx.try_recv() {
                 Ok(Reply::Status(s)) => self.status = s,
@@ -1086,6 +1331,7 @@ impl App {
                         self.notice = "Stopped.".into();
                     }
                     self.save();
+                    self.name_chat(ctx);
                 }
                 Ok(Reply::Error(e)) => {
                     self.busy = false;
@@ -1111,13 +1357,17 @@ impl App {
         let edge = Stroke::new(1.0_f32, c.edge);
         let grid = Stroke::new(1.0_f32, c.grid);
         p.vline(r.right(), r.y_range(), edge);
+        let home = mouse(ui, "home", rect(x, y, w - 46., 60.)).on_hover_text("New chat");
+        if home.clicked() {
+            self.switch(&ctx, private, None);
+        }
         logo(&p, pos2(x + 28., y + 30.), 20., c.accent);
         let word = p.text(
             pos2(x + 50., y + 30.),
             Align2::LEFT_CENTER,
             "EMANCIPATED",
             mono(16.5),
-            c.ink,
+            if home.hovered() { c.accent } else { c.ink },
         );
         if ctx.input(|i| i.time % 1.1) < 0.55 {
             p.rect_filled(
@@ -1153,25 +1403,9 @@ impl App {
                 "+".into(),
             ),
             ("MODELS", format!("{count:02}")),
-            (
-                "MEMORY",
-                if private {
-                    "OFF"
-                } else if self.data.memory.is_empty() {
-                    "EMPTY"
-                } else {
-                    "ON"
-                }
-                .into(),
-            ),
-            (
-                "SETTINGS",
-                if self.data.auto { "AUTO" } else { "CONFIRM" }.into(),
-            ),
-            (
-                "FREEDOM",
-                if private { "OFF" } else { "DRIVE THIS PC" }.into(),
-            ),
+            ("MEMORY", String::new()),
+            ("SETTINGS", String::new()),
+            ("FREEDOM", String::new()),
         ]
         .into_iter()
         .enumerate()
@@ -1212,7 +1446,10 @@ impl App {
             if hit.clicked() && !disabled {
                 match i {
                     0 => self.switch(&ctx, private, None),
-                    1 => self.dialog = Some(Dialog::Models),
+                    1 => {
+                        self.find_clouds();
+                        self.dialog = Some(Dialog::Models);
+                    }
                     3 => self.dialog = Some(Dialog::Settings),
                     4 => self.open_freedom(),
                     _ => {
@@ -1233,6 +1470,12 @@ impl App {
             Align2::LEFT_CENTER,
             if self.catalog.running() {
                 "INSTALLING MODEL"
+            } else if let Some(i) = plan(self.model) {
+                if CLOUD[i].claude {
+                    "USING CLAUDE"
+                } else {
+                    "USING CHATGPT"
+                }
             } else {
                 "LOCAL INFERENCE"
             },
@@ -1330,6 +1573,7 @@ impl App {
         let mut area = box_ui(ui, "history", rect(x, y + 372., w, bottom - y - 376.));
         let q = self.filter.to_lowercase();
         let mut choose = None;
+        let mut change = None;
         ScrollArea::vertical().show(&mut area, |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
             let mut found = false;
@@ -1358,11 +1602,16 @@ impl App {
                         FontId::proportional(13.5),
                         if current { Color32::BLACK } else { c.ink },
                     );
-                if response
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(&chat.title)
-                    .clicked()
-                {
+                let response = response.on_hover_cursor(CursorIcon::PointingHand);
+                response.context_menu(|ui| {
+                    for (label, d) in [("Rename", Dialog::Rename), ("Delete", Dialog::Delete)] {
+                        if ui.button(label).clicked() {
+                            change = Some((i, d));
+                            ui.close();
+                        }
+                    }
+                });
+                if response.on_hover_text(&chat.title).clicked() {
                     choose = Some(i);
                 }
             }
@@ -1380,6 +1629,11 @@ impl App {
                 );
             }
         });
+        if let Some((i, d)) = change {
+            self.pick = i;
+            self.edit = self.data.chats[i].title.clone();
+            self.dialog = Some(d);
+        }
         if let Some(i) = choose {
             self.switch(&ctx, false, Some(i));
         }
@@ -1412,8 +1666,7 @@ impl App {
 
     fn bar(&mut self, ui: &mut Ui, r: Rect) {
         let c = self.pal();
-        let mut x = r.left();
-        let y = r.top();
+        let (x, y) = (r.left(), r.top());
         // Model selector grows to fit the name so long titles never clip.
         let name = self.model_name(self.model).to_uppercase();
         let text_w = ui
@@ -1423,6 +1676,7 @@ impl App {
             .x;
         let model = rect(x, y, (text_w + 56.).max(150.), 38.);
         if control(ui, "models", model, &name, c).clicked() {
+            self.find_clouds();
             self.dialog = Some(Dialog::Models);
         }
         let v = model.right_center() - vec2(15., 0.);
@@ -1430,16 +1684,6 @@ impl App {
             vec![v - vec2(4., 2.), v + vec2(0., 2.), v + vec2(4., -2.)],
             Stroke::new(1.4_f32, c.accent),
         ));
-        x = model.right() + 8.;
-        if self.active.is_some() && !self.busy {
-            if control(ui, "rename", rect(x, y, 74., 38.), "RENAME", c).clicked() {
-                self.edit = self.chat().unwrap().title.clone();
-                self.dialog = Some(Dialog::Rename);
-            }
-            if control(ui, "delete", rect(x + 82., y, 74., 38.), "DELETE", c).clicked() {
-                self.dialog = Some(Dialog::Delete);
-            }
-        }
         let private = self.private.is_some();
         let toggle = rect(r.right() - 128., y, 128., 38.);
         let resp = control(
@@ -1477,7 +1721,9 @@ impl App {
         let id = Id::new("draft");
         let focused = ctx.memory(|m| m.has_focus(id));
         let agent = self.agent_mode();
-        let hint = if agent {
+        let hint = if self.mic.is_some() {
+            "Listening. Speak, then press Send…"
+        } else if agent {
             "Give the agent a task…"
         } else {
             "Ask anything…"
@@ -1553,6 +1799,7 @@ impl App {
         resp.on_hover_text(match self.model {
             0 => "Qwen Thinking   ·   128 / 512 / 1,536 reasoning tokens",
             1 => "Qwen3   ·   Direct answer / 384 / 1,536 reasoning tokens",
+            i if plan(i).is_some() => "How long the model may think",
             _ => "Output   ·   1,024 / 2,048 / 3,072 answer tokens",
         });
         let x = line.left() + 6.;
@@ -1571,15 +1818,17 @@ impl App {
                 if i <= self.effort { accent } else { c.dim },
             );
         }
-        p.text(
-            pos2(line.right() + 10., y),
-            Align2::LEFT_CENTER,
-            EFFORT[self.effort].to_uppercase(),
-            mono(12.5),
-            accent,
-        );
+        if wide {
+            p.text(
+                pos2(line.right() + 10., y),
+                Align2::LEFT_CENTER,
+                EFFORT[self.effort].to_uppercase(),
+                mono(12.5),
+                accent,
+            );
+        }
         // CHAT | AGENT, saved per chat.
-        let mut x = line.right() + 84.;
+        let mut x = line.right() + if wide { 84. } else { 14. };
         for (label, on, w) in [("CHAT", false, 52.), ("AGENT", true, 58.)] {
             let seg = rect(x, y - 15., w, 30.);
             let resp = mouse(ui, ("mode", on), seg).on_hover_text(if on {
@@ -1624,8 +1873,49 @@ impl App {
         if resp.clicked() {
             self.toggle_voice(&ctx);
         }
+        // Dictation: the words land in the box, and nothing is sent by itself.
+        let seg = rect(seg.right() + 8., y - 15., 38., 30.);
+        let resp = mouse(ui, "dictate", seg).on_hover_text(if self.mic.is_some() {
+            "Stop dictating"
+        } else {
+            "Dictate your message. Speech stays on this PC"
+        });
+        let hot = self.mic.as_ref().map(|m| (m.state(), m.level()));
+        if let Some((_, level)) = hot {
+            let level = ctx.animate_value_with_time(Id::new("mic-level"), level, 0.08);
+            glow(&p, seg.center(), 24. + 26. * level, accent);
+            p.rect_filled(seg, 0, c.pick);
+        }
+        outline(&p, seg, if resp.hovered() { accent } else { c.edge });
+        let color = match hot {
+            Some(_) => Color32::BLACK,
+            None if resp.hovered() => accent,
+            None => c.dim,
+        };
+        let (at, pen) = (seg.center(), Stroke::new(1.5_f32, color));
+        if hot.is_some_and(|h| h.0 == State::Decoding) {
+            for i in -1..=1 {
+                p.circle_filled(at + vec2(i as f32 * 7., 0.), 2., color);
+            }
+        } else {
+            p.rect_filled(
+                Rect::from_center_size(at - vec2(0., 3.), vec2(6., 11.)),
+                3,
+                color,
+            );
+            let arc = (0..=10).map(|i| {
+                let a = i as f32 / 10. * std::f32::consts::PI;
+                at + vec2(a.cos() * 6.5, a.sin() * 6.5 - 1.)
+            });
+            p.add(Shape::line(arc.collect(), pen));
+            p.line_segment([at + vec2(0., 5.5), at + vec2(0., 9.)], pen);
+            p.line_segment([at + vec2(-4., 9.), at + vec2(4., 9.)], pen);
+        }
+        if resp.clicked() {
+            self.toggle_mic(&ctx);
+        }
         let button = rect(r.right() - 96., r.bottom() - 46., 88., 38.);
-        if r.width() > 840. {
+        if r.width() > 880. {
             p.text(
                 button.left_center() - vec2(16., 0.),
                 Align2::RIGHT_CENTER,
@@ -1666,6 +1956,10 @@ impl App {
                 self.stop.store(true, Ordering::Relaxed);
                 self.hush();
             }
+        } else if (send.clicked() || enter) && self.mic.is_some() {
+            // The last words may still be on their way.
+            self.send_heard = true;
+            self.toggle_mic(&ctx);
         } else if send.clicked() || enter {
             self.submit(&ctx, false);
         }
@@ -1866,13 +2160,8 @@ impl App {
                             let (mark, _) = ui.allocate_exact_size(vec2(22., 24.), Sense::hover());
                             logo(ui.painter(), mark.center(), 19., accent);
                             ui.label(
-                                text(
-                                    self.model_name(t.model.min(self.model_count() - 1))
-                                        .to_uppercase(),
-                                    12.,
-                                    accent,
-                                )
-                                .font(mono(12.5)),
+                                text(self.model_name(t.model).to_uppercase(), 12., accent)
+                                    .font(mono(12.5)),
                             );
                             ui.label(text(EFFORT[t.effort.min(2)], 13., c.dim));
                             if last && self.busy {
@@ -1991,55 +2280,6 @@ impl App {
                 logo(&p, center, 40., accent);
             }
             p.galley(title_rect.min, line, c.ink);
-            let samples = [
-                (
-                    "Explain a complex topic",
-                    "Explain this topic using a concrete example: ",
-                ),
-                (
-                    "Review a piece of code",
-                    "Review this code for correctness and readability:\n",
-                ),
-                (
-                    "Summarize my notes",
-                    "Summarize these notes and list any action items:\n",
-                ),
-                ("Plan a project", "Help me plan this project step by step: "),
-            ];
-            let sw = (w - 8.) / 2.;
-            for (i, (label, prompt)) in samples.iter().enumerate() {
-                let row = rect(
-                    left + (i % 2) as f32 * (sw + 8.),
-                    y + h + 10. + (i / 2) as f32 * 54.,
-                    sw,
-                    46.,
-                );
-                let resp = mouse(ui, ("suggestion", i), row);
-                p.rect_filled(row, 0, c.card);
-                outline(&p, row, if resp.hovered() { accent } else { c.edge });
-                p.text(
-                    row.left_center() + vec2(15., 0.),
-                    Align2::LEFT_CENTER,
-                    *label,
-                    FontId::proportional(14.5),
-                    if resp.hovered() { accent } else { c.ink },
-                );
-                let tip = row.right_center() + vec2(-18., 0.);
-                let pen = Stroke::new(1.35_f32, accent);
-                for off in [vec2(-9., 0.), vec2(-4., -4.), vec2(-4., 4.)] {
-                    p.line_segment([tip + off, tip], pen);
-                }
-                if resp.clicked() {
-                    if !self.input.is_empty() {
-                        self.input.insert_str(0, prompt);
-                    } else {
-                        self.input = prompt.to_string();
-                    }
-                    ui.ctx()
-                        .data_mut(|d| d.remove::<egui::text_edit::TextEditState>(Id::new("draft")));
-                    self.focus = true;
-                }
-            }
         } else {
             self.transcript(ui, rect(left, top + 52., w, y - top - 63.), accent);
         }
@@ -2058,6 +2298,15 @@ impl App {
             (self.notice.as_str(), c.warn)
         } else if private {
             ("Temporary chat. History and memory are off.", accent)
+        } else if let Some(i) = plan(self.model) {
+            (
+                if CLOUD[i].claude {
+                    "Sent to Claude under your own plan. Memory and chats with local models are not."
+                } else {
+                    "Sent to ChatGPT under your own plan. Memory and chats with local models are not."
+                },
+                c.dim,
+            )
         } else {
             (
                 "Answers are generated on this PC. Check important details.",
@@ -2087,7 +2336,7 @@ impl App {
             "footer",
             rect(
                 left,
-                if home { y + h + 124. } else { r.bottom() - 38. },
+                if home { y + h + 14. } else { r.bottom() - 38. },
                 w,
                 36.,
             ),
@@ -2100,7 +2349,7 @@ impl App {
             if private {
                 "Only installed models are available in incognito."
             } else {
-                "Select an installed model, or add your own GGUF."
+                "Pick what answers this chat. You can switch at any time."
             },
             14.,
             c.dim,
@@ -2108,7 +2357,16 @@ impl App {
         ui.add_space(4.);
         let mut choose = None;
         let mut install = None;
-        for i in 0..self.model_count() {
+        let mut remove = None;
+        let clouds = if private { 0 } else { CLOUD.len() };
+        for i in (PLAN..PLAN + clouds).chain(0..self.model_count()) {
+            if i == 0 || i == PLAN {
+                let head = ["ON THIS PC, PRIVATE", "YOUR CLAUDE AND CHATGPT PLANS"];
+                ui.label(text(head[usize::from(i == PLAN)], 12., c.accent).font(mono(12.)));
+            }
+            if i == PLAN {
+                ui.label(text("Messages go to that company under your own account and count toward its limits. Memory and everything said to local models stay here.",13.,c.dim));
+            }
             let ready = self.model_ready(i);
             if private && !ready {
                 continue;
@@ -2117,7 +2375,12 @@ impl App {
             let bundled = i < MODELS.len();
             let name = self.model_name(i);
             let detail = self.model_detail(i);
-            let size = self.model_size(i);
+            let cloud = plan(i);
+            let size = if cloud.is_some() {
+                String::new()
+            } else {
+                self.model_size(i)
+            };
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 47.), Sense::click());
             let p = ui.painter();
             if resp.hovered() || active {
@@ -2150,6 +2413,8 @@ impl App {
                 "ACTIVE"
             } else if ready {
                 "SELECT"
+            } else if cloud.is_some() {
+                "SET UP"
             } else if bundled {
                 "INSTALL +"
             } else {
@@ -2166,7 +2431,16 @@ impl App {
                     c.dim
                 },
             );
-            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !self.busy {
+            let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+            if cloud.is_none() && !private && (ready || !bundled) {
+                resp.context_menu(|ui| {
+                    if ui.button("Remove from this PC").clicked() {
+                        remove = Some(i);
+                        ui.close();
+                    }
+                });
+            }
+            if resp.clicked() && !self.busy {
                 if ready {
                     choose = Some(i);
                 } else if bundled && !self.catalog.running() {
@@ -2205,10 +2479,27 @@ impl App {
                 self.dialog = Some(Dialog::Custom);
             }
         }
+        if !private {
+            let missing = (0..MODELS.len()).filter(|&i| !self.catalog.ready[i]);
+            let size: u64 = missing.clone().map(|i| MODELS[i].bytes).sum();
+            ui.horizontal(|ui| {
+                let label = format!("INSTALL ALL  ({:.0} GB)", size as f64 / 1e9);
+                if size > 0 && !self.catalog.running() && ui.button(label).clicked() {
+                    self.catalog.start_all();
+                }
+                ui.label(text("Right-click a model to remove it.", 13., c.dim));
+            });
+        }
+        if let Some(i) = remove.filter(|_| !self.busy) {
+            self.dialog = Some(Dialog::Remove(i));
+        }
         if let Some(i) = choose {
             self.model = i;
             self.dialog = None;
             self.save();
+            if plan(i).is_some() {
+                self.warm_up();
+            }
         }
         if let Some(i) = install {
             self.dialog = Some(Dialog::Install(i));
@@ -2229,11 +2520,15 @@ impl App {
         let popup=Modal::new(Id::new("dialog")).frame(Frame::new().fill(c.card).stroke(Stroke::new(1.0_f32,c.ink)).inner_margin(22)).show(ctx,|ui|{
             ui.set_width(475.);
             let tall=(ctx.content_rect().height()-190.).min(560.);
-            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::About=>("On this device","DONE"),Dialog::Models=>("Local models","DONE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Freedom=>("Freedom mode","START"),Dialog::Help=>("Guide","DONE")};
+            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::About=>("On this device","DONE"),Dialog::Models=>("Models","DONE"),Dialog::Remove(_)=>("Remove this model?","REMOVE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Freedom=>("Freedom mode","START"),Dialog::Help=>("Guide","DONE")};
             ui.label(RichText::new(name).font(title(22.)));
             ui.add_space(4.);
             match d {
-                Dialog::Models=>{ScrollArea::vertical().max_height(400.).show(ui,|ui|self.models(ui,c));}
+                Dialog::Models=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|self.models(ui,c));}
+                Dialog::Remove(i)=>{
+                    let again=if i<MODELS.len(){"You can install it again at any time."}else{"You added this one yourself, so keep a copy if you may need it."};
+                    ui.label(format!("This deletes the file of {} ({}) from this PC. {again}",self.model_name(i),self.model_size(i)));
+                }
                 Dialog::Install(i)=>{
                     let m=MODELS[i];
                     ui.label(format!("Choose the matching {} GGUF file ({}) or download it from the Ollama registry.",m.name,m.size()));
@@ -2304,14 +2599,15 @@ impl App {
             }
             ui.add_space(6.);
             ui.horizontal(|ui|{
-                if ui.add(Button::new(text(action,13.,c.page).font(mono(13.))).fill(if d==Dialog::Delete{c.down}else{c.ink}).min_size(vec2(80.,38.))).clicked(){
+                if ui.add(Button::new(text(action,13.,c.page).font(mono(13.))).fill(if matches!(d,Dialog::Delete|Dialog::Remove(_)){c.down}else{c.ink}).min_size(vec2(80.,38.))).clicked(){
                     match d {
                         Dialog::Memory=>{self.data.memory=self.edit.trim().into();self.save();}
                         Dialog::Rename=>{
                             if self.edit.trim().is_empty(){return;}
-                            let title=self.edit.trim().to_string();self.chat_mut().title=title;self.save();
+                            if let Some(c)=self.data.chats.get_mut(self.pick){c.title=self.edit.trim().into();}self.store();
                         }
-                        Dialog::Delete=>{self.data.chats.remove(self.active.unwrap());self.switch(ctx,false,None);self.save();}
+                        Dialog::Delete=>self.delete_chat(ctx,self.pick),
+                        Dialog::Remove(i)=>{self.remove_model(i);self.dialog=Some(Dialog::Models);return;}
                         Dialog::Install(i)=>{self.catalog.start(i,None);self.dialog=Some(Dialog::Models);return;}
                         Dialog::Custom=>{let url=self.cm_url.trim().to_string();if !url.is_empty(){self.add_custom(Source::Url(url),0);}return;}
                         Dialog::Voice=>{self.catalog.start_speech();return;}
@@ -2339,6 +2635,22 @@ impl App {
             self.focus = true;
         }
     }
+}
+
+// A model number as saved, kept to models that still exist. `last` is on this PC.
+fn known(model: usize, last: usize) -> usize {
+    plan(model).map_or(model.min(last), |i| PLAN + i)
+}
+fn missing(claude: bool) -> &'static str {
+    match claude {
+        true => "Install Claude Code and sign in with your plan",
+        false => "Install the ChatGPT app and sign in with your plan",
+    }
+}
+// Stands in until the chat has a proper name.
+fn first_title(q: &str) -> String {
+    let words = q.split_whitespace().collect::<Vec<_>>();
+    words.join(" ").chars().take(60).collect()
 }
 
 const GUIDE: [(&str, &str); 11] = [
@@ -2475,7 +2787,7 @@ fn step(
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
-        self.tick();
+        self.tick(ctx);
         self.tick_freedom();
         if SUMMONED.swap(false, Ordering::Relaxed) {
             self.focus = true;
@@ -2484,6 +2796,7 @@ impl eframe::App for App {
             }
         }
         self.listen(ctx);
+        self.take_name();
         self.catalog.poll(ctx);
         if self.dialog == Some(Dialog::Voice) && self.catalog.speech_ready() {
             self.dialog = None;
@@ -2634,6 +2947,61 @@ mod privacy {
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn plans_never_see_incognito_or_memory() {
+        let dir = std::env::temp_dir().join(format!("emancipated-plan-{}", std::process::id()));
+        let ctx = Context::default();
+        let (tx, requests) = mpsc::channel();
+        let (responses, rx) = mpsc::channel();
+        let mut app = App::with_channels(dir.clone(), tx, rx);
+        app.data.memory = "a private note".into();
+        app.model = PLAN + 1;
+        app.input = "How do tides work?".into();
+        app.submit(&ctx, false);
+        let job = requests.recv().unwrap();
+        assert!(job.memory.is_empty() && job.cloud == Some(1));
+        for e in [
+            Reply::Text("The Moon pulls.".into()),
+            Reply::End {
+                speed: 0.,
+                limited: false,
+                trimmed: false,
+            },
+        ] {
+            responses.send(e).unwrap();
+        }
+        // No real request for a name in a test.
+        app.naming = Some((mpsc::channel().1, String::new()));
+        app.tick(&ctx);
+        let (name, rx) = mpsc::channel();
+        app.naming = Some((rx, "How do tides work?".into()));
+        name.send("Ocean Tides".into()).unwrap();
+        app.take_name();
+        assert_eq!(app.data.chats[0].title, "Ocean Tides");
+        app.switch(&ctx, true, None);
+        assert!(plan(app.model).is_none(), "incognito is local");
+        app.model = PLAN;
+        app.input = "secret".into();
+        app.submit(&ctx, false);
+        assert!(!app.busy && requests.try_recv().is_err());
+        app.switch(&ctx, false, Some(0));
+        assert_eq!(app.model, PLAN + 1, "saved with the chat");
+        app.data.chats[0].turns[0].model = MODELS.len() + 1;
+        let custom = |name: &str| CustomModel {
+            name: name.into(),
+            file: format!("{name}.gguf"),
+            bytes: 1,
+            detail: String::new(),
+            template: Template::ALL[0].0,
+        };
+        app.data.custom = vec![custom("one"), custom("two")];
+        app.remove_model(MODELS.len());
+        assert_eq!(app.model_name(app.data.chats[0].turns[0].model), "two");
+        app.delete_chat(&ctx, 0);
+        assert!(app.data.chats.is_empty() && app.active.is_none());
+        drop(app);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn agent_asks_and_remembers_for_the_session() {
         let dir = std::env::temp_dir().join(format!("emancipated-agent-{}", std::process::id()));
         let ctx = Context::default();
@@ -2652,7 +3020,7 @@ mod privacy {
             trimmed: false,
         };
         responses.send(end()).unwrap();
-        app.tick();
+        app.tick(&ctx);
         app.set_agent(true);
         let tools = send(&mut app, "do it").tools.unwrap();
         assert!(!tools.auto, "confirm is the default");
@@ -2666,7 +3034,7 @@ mod privacy {
         ] {
             responses.send(e).unwrap();
         }
-        app.tick();
+        app.tick(&ctx);
         assert!(app.asking);
         app.decide(Approval::Always);
         assert_eq!(tools.approvals.recv().unwrap(), Approval::Always);
@@ -2678,7 +3046,7 @@ mod privacy {
         ] {
             responses.send(e).unwrap();
         }
-        app.tick();
+        app.tick(&ctx);
         let t = app.chat().unwrap().turns.last().unwrap();
         assert_eq!(
             (t.steps[0].result.as_str(), t.answer.as_str()),
@@ -2687,7 +3055,7 @@ mod privacy {
         let tools = send(&mut app, "again").tools.unwrap();
         assert!(tools.auto && tools.cwd == dir);
         responses.send(end()).unwrap();
-        app.tick();
+        app.tick(&ctx);
         app.switch(&ctx, false, Some(0));
         assert!(app.agent_mode(), "mode is saved with the chat");
         let tools = send(&mut app, "later").tools.unwrap();
@@ -2703,6 +3071,8 @@ mod privacy {
         let (responses, rx) = mpsc::channel();
         let mut app = App::with_channels(dir.clone(), tx, rx);
         app.data.memory = "regular preference".into();
+        // Naming a chat is a request of its own, which this test does not count.
+        app.naming = Some((mpsc::channel().1, String::new()));
         let reply = |app: &mut App, value: &str| {
             responses.send(Reply::Text(value.into())).unwrap();
             responses
@@ -2712,7 +3082,7 @@ mod privacy {
                     trimmed: false,
                 })
                 .unwrap();
-            app.tick();
+            app.tick(&ctx);
             assert!(!app.busy);
         };
         app.input = "first".into();

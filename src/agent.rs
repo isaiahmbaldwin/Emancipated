@@ -1,6 +1,6 @@
 //! The local agent shared by the GUI and the CLI: the tool loop, the tools, and
 //! the rule for which actions need the user's approval.
-use crate::engine::{Engine, Event, Msg, Role, Spec, Step, cap};
+use crate::engine::{Event, Msg, Role, Step, cap};
 use serde_json::Value;
 use std::{
     io::{self, Read},
@@ -62,13 +62,13 @@ Be concise.",
     p
 }
 
+/// Answers messages under a system prompt, streaming to the last argument.
+pub type Think<'a> =
+    dyn FnMut(&str, &mut Vec<Msg>, &dyn Fn(Event)) -> Result<(String, Event), String> + 'a;
 /// Let the model call tools until it answers in plain text. `approve` is asked
 /// before each risky action unless the session is autonomous.
-#[allow(clippy::too_many_arguments)]
 pub fn run(
-    engine: &mut Engine,
-    spec: &Spec,
-    effort: usize,
+    think: &mut Think,
     s: &mut Session,
     msgs: &mut Vec<Msg>,
     stop: &AtomicBool,
@@ -77,8 +77,7 @@ pub fn run(
 ) -> Result<Event, String> {
     let mut last = None;
     for _ in 0..MAX_STEPS {
-        let (reply, end) =
-            engine.generate(&system_prompt(s), msgs, spec, effort, stop, true, send)?;
+        let (reply, end) = think(&system_prompt(s), msgs, send)?;
         let call = parse_tool(&reply);
         let stopped = stop.load(Ordering::Relaxed);
         if stopped || (call.is_none() && !reply.contains("<tool_call>")) {

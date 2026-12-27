@@ -11,11 +11,16 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <cwctype>
 #include <string>
 #include <thread>
 #include <vector>
+#include <mutex>
+namespace Gdiplus { using std::min; using std::max; }
+#include <gdiplus.h>
+#pragma comment(lib, "gdiplus")
 #pragma comment(lib, "ole32")
 #pragma comment(lib, "oleaut32")
 #pragma comment(lib, "uuid")
@@ -27,14 +32,15 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 constexpr ULONG_PTR OURS = 0x454D414E; // tags input this file sends
-constexpr UINT WATCH = WM_APP + 1, MARK = WM_APP + 2;
-struct Mark { int x, y, r, ms; COLORREF color; std::wstring label; };
+constexpr UINT WATCH = WM_APP + 1, DRAW = WM_APP + 2, UNDRAW = WM_APP + 3;
+// Something shown to the user. `until` is 0 for a card that waits for them.
+struct Shape { int kind, x, y, tx, ty; ULONGLONG until; DWORD color; std::wstring text; };
 std::atomic<DWORD> service{0};
 std::atomic<ULONGLONG> user_at{0};
 std::atomic<bool> panic{false};
 POINT rest{};
 void (*on_hotkey)() = nullptr;
-Mark mark{};
+std::vector<Shape> shapes;
 
 void com() { static thread_local HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED); (void)hr; }
 bool own(HWND w) {
@@ -71,44 +77,130 @@ LRESULT CALLBACK key_hook(int code, WPARAM w, LPARAM l) {
     }
     return CallNextHookEx(nullptr, code, w, l);
 }
-LRESULT CALLBACK mark_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (m == WM_TIMER) { KillTimer(h, 1); ShowWindow(h, SW_HIDE); return 0; }
-    if (m == WM_PAINT) {
-        PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
-        RECT all; GetClientRect(h, &all);
-        HBRUSH key = CreateSolidBrush(RGB(1, 2, 3));
-        FillRect(dc, &all, key);
-        HPEN pen = CreatePen(PS_SOLID, 4, mark.color);
-        auto old = SelectObject(dc, pen), brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        const int c = mark.r + 4;
-        Ellipse(dc, 4, 4, 2 * c - 4, 2 * c - 4);
-        if (!mark.label.empty()) {
-            SetBkColor(dc, mark.color);
-            SetTextColor(dc, RGB(12, 12, 15));
-            HFONT font = CreateFontW(-19, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, 0, 0, 0, NONANTIALIASED_QUALITY, 0, L"Segoe UI");
-            auto was = SelectObject(dc, font);
-            const auto text = L" " + mark.label + L" ";
-            TextOutW(dc, 0, 2 * c + 4, text.c_str(), static_cast<int>(text.size()));
-            DeleteObject(SelectObject(dc, was));
+// Draw every shape into one window just large enough, with smooth edges.
+void render(HWND h) {
+    using namespace Gdiplus;
+    const auto now = GetTickCount64();
+    shapes.erase(std::remove_if(shapes.begin(), shapes.end(), [&](auto &s) { return s.until && s.until <= now; }), shapes.end());
+    if (shapes.empty()) { KillTimer(h, 1); ShowWindow(h, SW_HIDE); return; }
+    MONITORINFO mi{sizeof mi};
+    GetMonitorInfoW(MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY), &mi);
+    const float z = GetDpiForSystem() / 96.f;
+    Bitmap probe(1, 1, PixelFormat32bppPARGB);
+    Graphics ruler(&probe);
+    FontFamily family(L"Segoe UI");
+    Font label(&family, 17 * z, FontStyleBold, UnitPixel), body(&family, 21 * z, FontStyleRegular, UnitPixel), head(&family, 13 * z, FontStyleBold, UnitPixel);
+    struct Placed { RectF text, all; };
+    std::vector<Placed> placed;
+    RectF whole;
+    for (auto &s : shapes) {
+        Placed p;
+        const bool card = s.kind >= 3;
+        if (!s.text.empty()) ruler.MeasureString(s.text.c_str(), -1, card ? &body : &label, RectF(0, 0, (card ? 620 : 420) * z, 2000), &p.text);
+        if (card) {
+            const float w = std::max(p.text.Width, 200 * z) + 44 * z, t = p.text.Height + (s.kind == 4 ? 52 : 30) * z;
+            p.all = RectF((mi.rcWork.left + mi.rcWork.right - w) / 2, mi.rcWork.top + 48 * z, w, t);
+        } else {
+            const int r = s.kind == 0 ? s.tx : 0;
+            const float l = static_cast<float>(std::min(s.x, r ? s.x - r : s.tx)), t = static_cast<float>(std::min(s.y, r ? s.y - r : s.ty));
+            const float e = static_cast<float>(std::max(s.x, r ? s.x + r : s.tx)), b = static_cast<float>(std::max(s.y, r ? s.y + r : s.ty));
+            // The label goes under a circle or box, and at the tail of an arrow.
+            p.text.Width += 16 * z;
+            p.text.Height += 8 * z;
+            const bool up = s.kind == 1 ? s.ty > s.y : b + p.text.Height + 14 > mi.rcMonitor.bottom;
+            p.text.X = s.kind == 1 ? s.x - p.text.Width / 2 : (l + e - p.text.Width) / 2;
+            p.text.Y = s.kind == 1 ? (up ? s.y - p.text.Height - 6 : s.y + 6.f) : (up ? t - p.text.Height - 10 : b + 10);
+            p.text.X = std::clamp(p.text.X, static_cast<float>(mi.rcMonitor.left), std::max<float>(static_cast<float>(mi.rcMonitor.left), mi.rcMonitor.right - p.text.Width));
+            p.all = RectF(l, t, e - l, b - t);
+            p.all.Inflate(26 * z, 26 * z);
+            if (!s.text.empty()) RectF::Union(p.all, p.all, p.text);
         }
-        SelectObject(dc, brush);
-        DeleteObject(SelectObject(dc, old));
-        DeleteObject(key);
-        EndPaint(h, &ps);
+        if (placed.empty()) whole = p.all; else RectF::Union(whole, whole, p.all);
+        placed.push_back(p);
+    }
+    const int left = static_cast<int>(std::floor(whole.X)), top = static_cast<int>(std::floor(whole.Y));
+    const int w = static_cast<int>(whole.Width) + 3, t = static_cast<int>(whole.Height) + 3;
+    HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
+    BITMAPINFO bi{};
+    bi.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -t, 1, 32, BI_RGB};
+    void *bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (bmp) {
+        auto old = SelectObject(dc, bmp);
+        {
+            Bitmap canvas(w, t, w * 4, PixelFormat32bppPARGB, static_cast<BYTE *>(bits));
+            Graphics g(&canvas);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+            g.TranslateTransform(static_cast<float>(-left), static_cast<float>(-top));
+            for (size_t i = 0; i < shapes.size(); i++) {
+                auto &s = shapes[i];
+                auto &p = placed[i];
+                const Color color(255, GetBValue(s.color), GetGValue(s.color), GetRValue(s.color));
+                SolidBrush ink(color), dark(Color(255, 12, 12, 15)), page(Color(245, 18, 18, 22)), white(Color(255, 244, 242, 238));
+                Pen halo(Color(150, 0, 0, 0), 9 * z), pen(color, 5 * z);
+                if (s.kind >= 3) {
+                    g.FillRectangle(&page, p.all);
+                    g.FillRectangle(&ink, p.all.X, p.all.Y, 5 * z, p.all.Height);
+                    float y = p.all.Y + 14 * z;
+                    if (s.kind == 4) {
+                        g.DrawString(L"FREEDOM ASKS", -1, &head, PointF(p.all.X + 21 * z, y), &ink);
+                        y += 23 * z;
+                    }
+                    g.DrawString(s.text.c_str(), -1, &body, RectF(p.all.X + 20 * z, y, p.text.Width + 4, p.text.Height + 4), nullptr, &white);
+                    continue;
+                }
+                for (Pen *line : {&halo, &pen}) {
+                    if (s.kind == 0) g.DrawEllipse(line, s.x - s.tx, s.y - s.tx, 2 * s.tx, 2 * s.tx);
+                    else if (s.kind == 2) g.DrawRectangle(line, std::min(s.x, s.tx), std::min(s.y, s.ty), abs(s.tx - s.x), abs(s.ty - s.y));
+                    else {
+                        const float dx = static_cast<float>(s.tx - s.x), dy = static_cast<float>(s.ty - s.y), n = std::max(1.f, std::hypot(dx, dy));
+                        const float ux = dx / n, uy = dy / n, k = std::min(24 * z, n);
+                        line->SetStartCap(LineCapRound);
+                        line->SetEndCap(LineCapRound);
+                        line->SetLineJoin(LineJoinRound);
+                        g.DrawLine(line, s.x, s.y, s.tx, s.ty);
+                        const PointF tip[3] = {{s.tx - k * (ux - uy * .6f), s.ty - k * (uy + ux * .6f)}, {static_cast<float>(s.tx), static_cast<float>(s.ty)}, {s.tx - k * (ux + uy * .6f), s.ty - k * (uy - ux * .6f)}};
+                        g.DrawLines(line, tip, 3);
+                    }
+                }
+                if (!s.text.empty()) {
+                    g.FillRectangle(&ink, p.text);
+                    g.DrawString(s.text.c_str(), -1, &label, RectF(p.text.X + 8 * z, p.text.Y + 4 * z, p.text.Width, p.text.Height), nullptr, &dark);
+                }
+            }
+        }
+        POINT at{left, top}, from{0, 0};
+        SIZE size{w, t};
+        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        UpdateLayeredWindow(h, screen, &at, &size, dc, &from, 0, &blend, ULW_ALPHA);
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+    }
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+    SetTimer(h, 1, 100, nullptr);
+}
+LRESULT CALLBACK draw_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_TIMER) {
+        const auto now = GetTickCount64();
+        for (auto &s : shapes) if (s.until && s.until <= now) { render(h); break; }
         return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
 void serve(HANDLE ready) {
     WNDCLASSW wc{};
-    wc.lpfnWndProc = mark_proc;
+    wc.lpfnWndProc = draw_proc;
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"EmancipatedMark";
+    wc.lpszClassName = L"EmancipatedOverlay";
     RegisterClassW(&wc);
+    Gdiplus::GdiplusStartupInput start;
+    ULONG_PTR token = 0;
+    Gdiplus::GdiplusStartup(&token, &start, nullptr);
     HWND ring = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
         wc.lpszClassName, L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, wc.hInstance, nullptr);
-    SetLayeredWindowAttributes(ring, RGB(1, 2, 3), 0, LWA_COLORKEY);
     SetWindowDisplayAffinity(ring, WDA_EXCLUDEFROMCAPTURE);
     MSG msg;
     PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
@@ -128,15 +220,16 @@ void serve(HANDLE ready) {
                 UnhookWindowsHookEx(keys);
                 mouse = keys = nullptr;
             }
-        } else if (msg.hwnd == nullptr && msg.message == MARK) {
-            auto m = reinterpret_cast<Mark *>(msg.lParam);
-            mark = *m;
-            delete m;
-            const int c = mark.r + 4, wide = std::max(2 * c, static_cast<int>(mark.label.size()) * 13 + 24);
-            SetWindowPos(ring, HWND_TOPMOST, mark.x - c, mark.y - c, wide, 2 * c + 34, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            InvalidateRect(ring, nullptr, TRUE);
-            UpdateWindow(ring);
-            SetTimer(ring, 1, mark.ms, nullptr);
+        } else if (msg.hwnd == nullptr && msg.message == DRAW) {
+            auto s = reinterpret_cast<Shape *>(msg.lParam);
+            // There is room for one card at a time.
+            if (s->kind >= 3) shapes.erase(std::remove_if(shapes.begin(), shapes.end(), [](auto &o) { return o.kind >= 3; }), shapes.end());
+            if (shapes.size() < 40) shapes.push_back(*s);
+            delete s;
+            render(ring);
+        } else if (msg.hwnd == nullptr && msg.message == UNDRAW) {
+            shapes.clear();
+            render(ring);
         } else { TranslateMessage(&msg); DispatchMessageW(&msg); }
     }
 }
@@ -516,32 +609,42 @@ extern "C" void desk_yield() {
     for (HWND h : all) if (!IsIconic(h)) { raise(h); return; }
     if (HWND shell = GetShellWindow()) SetForegroundWindow(shell);
 }
+struct App { std::wstring name, id; };
+// Every installed app. Listing them is slow, so it happens once.
+const std::vector<App> &installed() {
+    static std::vector<App> apps;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        com();
+        ComPtr<IShellItem> folder;
+        ComPtr<IEnumShellItems> items;
+        if (FAILED(SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&folder)))
+            || FAILED(folder->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&items)))) return;
+        ComPtr<IShellItem> it;
+        while (items->Next(1, it.ReleaseAndGetAddressOf(), nullptr) == S_OK) {
+            LPWSTR name = nullptr, id = nullptr;
+            if (SUCCEEDED(it->GetDisplayName(SIGDN_NORMALDISPLAY, &name)) && SUCCEEDED(it->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &id)))
+                apps.push_back({lower(name), id});
+            CoTaskMemFree(name);
+            CoTaskMemFree(id);
+        }
+    });
+    return apps;
+}
+extern "C" bool desk_has_app(const wchar_t *name) {
+    const auto want = lower(name);
+    for (auto &a : installed()) if (a.name == want) return true;
+    return false;
+}
 // Opens an installed app by name, or any file, folder, address or program.
 extern "C" bool desk_open(const wchar_t *target) {
     com();
-    struct App { std::wstring name, id; };
-    static std::vector<App> apps;
     const auto want = lower(target);
     AllowSetForegroundWindow(ASFW_ANY);
     std::wstring found;
     if (want.find_first_of(L":\\/") == std::wstring::npos) {
-        if (apps.empty()) {
-            ComPtr<IShellItem> folder;
-            ComPtr<IEnumShellItems> items;
-            if (SUCCEEDED(SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&folder)))
-                && SUCCEEDED(folder->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&items)))) {
-                ComPtr<IShellItem> it;
-                while (items->Next(1, it.ReleaseAndGetAddressOf(), nullptr) == S_OK) {
-                    LPWSTR name = nullptr, id = nullptr;
-                    if (SUCCEEDED(it->GetDisplayName(SIGDN_NORMALDISPLAY, &name)) && SUCCEEDED(it->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &id)))
-                        apps.push_back({lower(name), id});
-                    CoTaskMemFree(name);
-                    CoTaskMemFree(id);
-                }
-            }
-        }
         size_t best = SIZE_MAX;
-        for (auto &a : apps) {
+        for (auto &a : installed()) {
             const auto at = a.name.find(want);
             if (at == std::wstring::npos) continue;
             const size_t score = at * 1000 + a.name.size(); // earliest, then shortest
@@ -550,9 +653,10 @@ extern "C" bool desk_open(const wchar_t *target) {
     }
     return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", found.empty() ? target : found.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
 }
-extern "C" void desk_mark(int x, int y, int r, int ms, unsigned color, const wchar_t *label) {
-    PostThreadMessageW(service, MARK, 0, reinterpret_cast<LPARAM>(new Mark{x, y, r, ms, color, label}));
+extern "C" void desk_draw(int kind, int x, int y, int tx, int ty, int ms, unsigned color, const wchar_t *text) {
+    PostThreadMessageW(service, DRAW, 0, reinterpret_cast<LPARAM>(new Shape{kind, x, y, tx, ty, ms ? GetTickCount64() + ms : 0, color, text}));
 }
+extern "C" void desk_undraw() { PostThreadMessageW(service, UNDRAW, 0, 0); }
 extern "C" bool desk_confirm(const wchar_t *what) {
     return MessageBoxW(nullptr, what, L"Emancipated: allow this action?", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND) == IDYES;
 }

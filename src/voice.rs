@@ -24,11 +24,18 @@ unsafe extern "C" {
         sink: extern "C" fn(*mut c_void, *const f32, i32),
         arg: *mut c_void,
     ) -> i32;
+    fn ear_open() -> *mut c_void;
+    fn ear_read(
+        ear: *mut c_void,
+        sink: extern "C" fn(*mut c_void, *const i16, i32),
+        arg: *mut c_void,
+    ) -> bool;
+    fn ear_close(ear: *mut c_void);
 }
 
 const RATE: u32 = 16000;
 const FRAME: usize = RATE as usize / 50; // 20 ms
-const PREROLL: usize = 15; // frames kept from before speech was noticed
+const PREROLL: usize = 30; // frames kept from before speech was noticed
 const SPOKEN_RATE: u32 = 24000;
 
 pub struct Persona {
@@ -56,14 +63,17 @@ pub const VOICES: [Persona; 10] = [
     persona("Fenrir", "Deep, American", 14),
     persona("Puck", "Upbeat, American", 18),
     persona("Emma", "Friendly, British", 21),
-    persona("Isabella", "Polished, British", 22),
+    persona("Charlotte", "Polished, British", 22),
     persona("George", "Mature, British", 26),
 ];
 
 pub enum Event {
     Heard(String),
-    // The user talked over the spoken reply, which has already been silenced.
-    Barge,
+    // The user took over from the spoken reply, which is silent now. Carries how
+    // many bytes of the text given to `say` were never spoken.
+    Barge(usize),
+    // Dictation is over and everything heard has been delivered.
+    Done,
     Error(String),
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -79,6 +89,8 @@ pub enum State {
 pub enum Mode {
     HandsFree,
     PushToTalk,
+    // Hands-free, but only listens: speech for a text box or Freedom.
+    Dictate,
     // Speaks without opening the microphone, for voice previews.
     SpeakOnly,
 }
@@ -87,6 +99,7 @@ enum Cmd {
     Hush,
     Hold(bool),
     Mute(bool),
+    Finish,
 }
 #[derive(Default)]
 struct Shared {
@@ -125,8 +138,8 @@ impl Voice {
                 let _ = out.send(e);
                 wake();
             };
-            let hear = Arc::new(move |pcm: &[i16]| transcribe(&exe, &whisper, pcm));
-            let maker = Maker::start(runtime, kokoro);
+            let hear: Hear = Arc::new(move |pcm, wanted| transcribe(&exe, &whisper, pcm, wanted));
+            let maker = Maker::start(runtime, (mode != Mode::Dictate).then_some(kokoro));
             if let Err(e) = session(mode, cmds, &status, hear, maker, send.clone()) {
                 send(Event::Error(e));
             }
@@ -134,7 +147,17 @@ impl Voice {
         Self { tx, events, shared }
     }
     pub fn say(&self, text: &str, voice: usize) {
-        let _ = self.tx.send(Cmd::Say(text.into(), voice));
+        // One sentence at a time, so the first is heard while the next is made.
+        let mut from = 0;
+        for (i, _) in text.match_indices([' ', '\n']) {
+            if i - from > 24 && text[..i].ends_with(['.', '!', '?', ':', '\n']) {
+                let _ = self.tx.send(Cmd::Say(text[from..=i].into(), voice));
+                from = i + 1;
+            }
+        }
+        if from < text.len() {
+            let _ = self.tx.send(Cmd::Say(text[from..].into(), voice));
+        }
     }
     pub fn hush(&self) {
         let _ = self.tx.send(Cmd::Hush);
@@ -142,6 +165,10 @@ impl Voice {
     /// Push-to-talk: record while held.
     pub fn hold(&self, down: bool) {
         let _ = self.tx.send(Cmd::Hold(down));
+    }
+    /// Dictation: deliver what was said so far, then `Event::Done`.
+    pub fn finish(&self) {
+        let _ = self.tx.send(Cmd::Finish);
     }
     pub fn mute(&self, on: bool) {
         let _ = self.tx.send(Cmd::Mute(on));
@@ -161,7 +188,12 @@ impl Voice {
     }
 }
 
-type Hear = Arc<dyn Fn(&[i16]) -> Result<String, String> + Send + Sync>;
+type Hear = Arc<dyn Fn(&[i16], &dyn Fn() -> bool) -> Result<Option<String>, String> + Send + Sync>;
+// A pause in someone's speech, transcribed while waiting to see if they go on.
+struct Guess {
+    text: mpsc::Receiver<Result<Option<String>, String>>,
+    got: Option<String>,
+}
 fn session(
     mode: Mode,
     cmds: mpsc::Receiver<Cmd>,
@@ -174,15 +206,18 @@ fn session(
     let mut mic = if mode == Mode::SpeakOnly {
         None
     } else {
-        Some(Mic::open()?)
+        Some(Ear::open()?)
     };
+    let free = matches!(mode, Mode::HandsFree | Mode::Dictate);
     let mut vad = Vad::default();
     let mut clip = Zeroizing::new(Vec::<i16>::new());
     let pending = Arc::new(AtomicUsize::new(0));
-    let mut ready = false;
+    let current = Arc::new(AtomicU64::new(0)); // the newest guess
+    let mut guess: Option<Guess> = None;
+    let mut last: Option<std::thread::JoinHandle<()>> = None;
+    let mut ready = mode == Mode::Dictate;
     let mut turn = 0; // speech made for an earlier turn is thrown away
-    let mut making = 0;
-    let (mut held, mut muted) = (false, false);
+    let (mut held, mut muted, mut finishing) = (false, false, false);
     let mut tail = 0; // frames still recorded after push-to-talk is released
     let mut echo = 0; // frames for which speakers may still be sounding
     let mut heard = 0.;
@@ -194,18 +229,19 @@ fn session(
                     if hush {
                         player.stop();
                         turn += 1;
-                        making = 0;
                         hush = false;
                     }
-                    making += 1;
+                    player.unsaid.push_back(text.len());
                     maker.latest.store(turn, Ordering::Relaxed);
                     let _ = maker.tx.send((turn, text, voice));
                 }
                 Ok(Cmd::Hush) => hush = true,
                 Ok(Cmd::Mute(on)) => {
                     muted = on;
-                    vad.active = false;
+                    vad.rest();
+                    guess = None;
                     clip.clear();
+                    player.pause(false);
                 }
                 Ok(Cmd::Hold(down)) => {
                     if down {
@@ -216,6 +252,7 @@ fn session(
                     }
                     held = down;
                 }
+                Ok(Cmd::Finish) => finishing = true,
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(_) => return Ok(()),
             }
@@ -224,37 +261,47 @@ fn session(
             match made? {
                 None => ready = true,
                 Some((t, pcm)) if t == turn && !hush => {
-                    making -= 1;
                     player.play(&pcm)?;
                 }
                 Some(_) => {}
             }
         }
         player.reap();
-        for frame in mic.as_mut().map_or(Ok(Vec::new()), Mic::frames)? {
+        let mut done = false;
+        for frame in mic.as_mut().map_or(Ok(Vec::new()), Ear::frames)? {
             if muted {
                 heard = 0.;
                 continue;
             }
-            let playing = player.playing();
-            echo = if playing {
+            echo = if player.playing() {
                 15
             } else {
                 echo - i32::from(echo > 0)
             };
             heard = level(&frame);
             clip.extend_from_slice(&frame);
-            let mut done = false;
-            if mode == Mode::HandsFree {
+            if free {
                 match vad.push(heard, echo > 0) {
-                    Edge::Start if playing || making > 0 => {
-                        hush = true;
-                        send(Event::Barge);
+                    // Go quiet at once. If it really is the user, it stays loud.
+                    Edge::Probe | Edge::Start => player.pause(true),
+                    Edge::Resume => player.pause(false),
+                    Edge::Lull if audible(&clip) => {
+                        let id = current.fetch_add(1, Ordering::Relaxed) + 1;
+                        let (tx, text) = mpsc::channel();
+                        let (hear, current, pcm) = (hear.clone(), current.clone(), clip.clone());
+                        std::thread::spawn(move || {
+                            let _ = tx.send(hear(&pcm, &|| current.load(Ordering::Relaxed) == id));
+                        });
+                        guess = Some(Guess { text, got: None });
                     }
-                    Edge::End => done = true,
-                    _ => {}
+                    Edge::Lull => {}
+                    Edge::Again => {
+                        current.fetch_add(1, Ordering::Relaxed);
+                        guess = None;
+                    }
+                    Edge::None => {}
                 }
-                if !vad.active && !done {
+                if !vad.busy() {
                     let extra = clip.len().saturating_sub(PREROLL * FRAME);
                     clip.drain(..extra);
                 }
@@ -264,40 +311,92 @@ fn session(
             } else if !held {
                 clip.clear();
             }
-            // Whisper reads 30 second windows, so end a longer take there.
-            if clip.len() >= 28 * RATE as usize {
-                done = true;
-                vad.active = false;
-            }
-            if done {
-                let pcm = std::mem::replace(&mut clip, Zeroizing::new(Vec::new()));
-                if audible(&pcm) {
-                    let (hear, send, pending) = (hear.clone(), send.clone(), pending.clone());
-                    pending.fetch_add(1, Ordering::Relaxed);
-                    std::thread::spawn(move || {
-                        let text = hear(&pcm);
-                        pending.fetch_sub(1, Ordering::Relaxed);
-                        match text {
-                            Ok(t) if t.is_empty() => {}
-                            Ok(t) => send(Event::Heard(t)),
-                            Err(e) => send(Event::Error(e)),
-                        }
-                    });
+        }
+        if let Some(g) = &mut guess
+            && let Ok(text) = g.text.try_recv()
+        {
+            g.got = text?;
+        }
+        // Their turn is over once the pause is longer than the words call for.
+        let words = guess.as_ref().and_then(|g| g.got.as_deref());
+        if vad.active && words.is_some_and(|w| vad.quiet >= patience(w, mode)) {
+            let words = guess.take().unwrap().got.unwrap();
+            vad.rest();
+            clip.clear();
+            // "Mm-hmm" is listening, not interrupting: carry on talking.
+            if words.is_empty() || player.left() > 25 && nod(&words) {
+                player.pause(false);
+            } else {
+                if mode == Mode::HandsFree {
+                    send(Event::Barge(player.unsaid.iter().sum()));
+                    hush = true;
                 }
+                send(Event::Heard(words));
             }
+        } else if vad.active && vad.quiet > 100 && guess.is_none() {
+            // A pause after nothing worth transcribing.
+            vad.rest();
+            player.pause(false);
+        }
+        // Whisper reads 30 second windows, so end a longer take there.
+        done |= clip.len() >= 28 * RATE as usize || finishing;
+        if done {
+            if free {
+                current.fetch_add(1, Ordering::Relaxed);
+                guess = None;
+                hush |= mode == Mode::HandsFree;
+            }
+            let spoke = !free || vad.active;
+            vad.rest();
+            let pcm = std::mem::replace(&mut clip, Zeroizing::new(Vec::new()));
+            if spoke && audible(&pcm) {
+                let (hear, send, pending) = (hear.clone(), send.clone(), pending.clone());
+                pending.fetch_add(1, Ordering::Relaxed);
+                let before = last.take();
+                last = Some(std::thread::spawn(move || {
+                    let text = hear(&pcm, &|| true);
+                    // Keep long speech in order.
+                    if let Some(b) = before {
+                        let _ = b.join();
+                    }
+                    match text {
+                        Ok(Some(t)) if !t.is_empty() => send(Event::Heard(t)),
+                        Ok(_) => {}
+                        Err(e) => send(Event::Error(e)),
+                    }
+                    pending.fetch_sub(1, Ordering::Relaxed);
+                }));
+            }
+        }
+        if finishing {
+            if let Some(l) = last {
+                shared.state.store(State::Decoding as u8, Ordering::Relaxed);
+                let _ = l.join();
+            }
+            send(Event::Done);
+            return Ok(());
         }
         if hush {
             player.stop();
             turn += 1;
-            making = 0;
             maker.latest.store(turn, Ordering::Relaxed);
         }
+        maker.hold.store(vad.active, Ordering::Relaxed);
         let playing = player.playing();
-        let now = if held || vad.active {
+        #[cfg(test)]
+        LEAK.store(
+            if playing {
+                player.level() as u32 / 3
+            } else {
+                0
+            },
+            Ordering::Relaxed,
+        );
+        let now = if held || vad.active && vad.quiet < LULL {
             State::Hearing
         } else if playing {
             State::Speaking
-        } else if pending.load(Ordering::Relaxed) > 0 {
+        } else if vad.active || pending.load(Ordering::Relaxed) > 0 {
             State::Decoding
         } else if ready {
             State::Ready
@@ -312,6 +411,31 @@ fn session(
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+// How many quiet frames end a turn after these words. People pause to think in
+// the middle of a sentence, but want an answer right after a finished one.
+fn patience(words: &str, mode: Mode) -> u32 {
+    const OPEN: [&str; 26] = [
+        "and", "but", "so", "or", "because", "um", "uh", "like", "the", "a", "an", "to", "of",
+        "in", "for", "with", "if", "then", "my", "your", "is", "are", "that", "i", "well", "when",
+    ];
+    let end = words.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let word = end.rsplit(' ').next().unwrap_or("").to_lowercase();
+    if words.ends_with(['-', ',', '…']) || words.ends_with("...") || OPEN.contains(&&*word) {
+        65
+    } else if mode == Mode::Dictate {
+        30
+    } else {
+        18
+    }
+}
+fn nod(words: &str) -> bool {
+    let w = words.to_lowercase().replace(['-', ',', '.', '!'], " ");
+    let nods = [
+        "yeah", "yep", "uh", "huh", "mm", "hmm", "mhm", "hm", "okay", "ok", "right", "sure", "wow",
+        "oh", "cool", "nice", "mmhmm",
+    ];
+    w.split_whitespace().count() < 4 && w.split_whitespace().all(|w| nods.contains(&w))
+}
 
 fn level(frame: &[i16]) -> f32 {
     let sum: f64 = frame.iter().map(|&s| f64::from(s).powi(2)).sum();
@@ -324,23 +448,31 @@ fn audible(pcm: &[i16]) -> bool {
     pcm.len() >= RATE as usize / 2 && pcm.chunks(FRAME).any(|f| level(f) > 150.)
 }
 
+const LULL: u32 = 9;
 #[derive(PartialEq, Debug)]
 enum Edge {
     None,
+    // Something was heard over our own voice: go quiet and listen.
+    Probe,
+    // It was only our echo.
+    Resume,
     Start,
-    End,
+    // A short pause, which may be the end.
+    Lull,
+    // They carried on after a lull.
+    Again,
 }
-// Decides when someone starts and stops talking from the loudness of 20 ms
-// frames. It learns the room's noise floor and how loudly the microphone picks
-// up our own spoken reply.
-// shortcut: no echo cancellation, so on loud speakers interrupting takes a
-// raised voice; use WASAPI's communications stream if that is not enough.
+// Follows someone's speech from the loudness of 20 ms frames. It learns the
+// room's noise floor and how loudly the microphone picks up our spoken reply.
 struct Vad {
     floor: f32,
     echo: f32,
+    // How far above the echo a sound must be. Grows with every false alarm.
+    wary: f32,
     learned: u32,
     loud: u32,
     quiet: u32,
+    probe: u32,
     active: bool,
 }
 impl Default for Vad {
@@ -348,39 +480,77 @@ impl Default for Vad {
         Self {
             floor: 100.,
             echo: 0.,
+            wary: 1.4,
             learned: 0,
             loud: 0,
             quiet: 0,
+            probe: 0,
             active: false,
         }
     }
 }
 impl Vad {
+    fn rest(&mut self) {
+        (self.loud, self.quiet, self.probe, self.active) = (0, 0, 0, false);
+    }
+    // The recording is part of what someone may be saying.
+    fn busy(&self) -> bool {
+        self.active || self.probe > 0
+    }
     fn push(&mut self, level: f32, speaking: bool) -> Edge {
         let room = (self.floor * 3.).max(250.);
         if self.active {
-            self.quiet = if level > room * 0.6 {
-                0
-            } else {
-                self.quiet + 1
-            };
-            if self.quiet < 32 {
+            if level <= room * 0.6 {
+                self.loud = 0;
+                self.quiet += 1;
+                return if self.quiet == LULL {
+                    Edge::Lull
+                } else {
+                    Edge::None
+                };
+            }
+            self.loud += 1;
+            // A click or a breath is not more speech.
+            if self.loud < 3 {
                 return Edge::None;
             }
-            self.active = false;
-            return Edge::End;
+            let again = self.quiet >= LULL;
+            self.quiet = 0;
+            return if again { Edge::Again } else { Edge::None };
         }
-        let learning = speaking && self.learned < 25;
+        if self.probe > 0 {
+            self.probe += 1;
+            // Our own voice takes a moment to die away.
+            if self.probe > 9 && level > room {
+                self.loud += 1;
+            }
+            if self.loud >= 4 {
+                self.rest();
+                self.active = true;
+                return Edge::Start;
+            }
+            if self.probe > 22 {
+                self.rest();
+                self.wary = (self.wary * 1.3).min(4.);
+                return Edge::Resume;
+            }
+            return Edge::None;
+        }
+        let learning = speaking && self.learned < 10;
         let limit = if speaking {
-            room.max(self.echo * 2.)
+            room.max(self.echo * self.wary)
         } else {
             room
         };
         if level > limit && !learning {
             self.loud += 1;
-            if self.loud >= if speaking { 12 } else { 5 } {
+            if speaking && self.loud >= 4 {
                 self.loud = 0;
-                self.quiet = 0;
+                self.probe = 1;
+                return Edge::Probe;
+            }
+            if self.loud >= 5 {
+                self.rest();
                 self.active = true;
                 return Edge::Start;
             }
@@ -406,19 +576,27 @@ struct Maker {
     tx: mpsc::Sender<(u64, String, usize)>,
     rx: mpsc::Receiver<Made>,
     latest: Arc<AtomicU64>,
+    // Someone is talking: leave the processor to recognizing them.
+    hold: Arc<AtomicBool>,
 }
 impl Maker {
-    fn start(runtime: PathBuf, model: PathBuf) -> Self {
+    fn start(runtime: PathBuf, model: Option<PathBuf>) -> Self {
         let (tx, jobs) = mpsc::channel::<(u64, String, usize)>();
         let (out, rx) = mpsc::channel();
         let latest = Arc::new(AtomicU64::new(0));
         let current = latest.clone();
+        let hold = Arc::new(AtomicBool::new(false));
+        let wait = hold.clone();
         std::thread::spawn(move || {
+            let Some(model) = model else { return };
             let result = (|| {
                 // Load right away: the call shows it is connecting until then.
                 let mut speech = Speech::open(&runtime, &model, false)?;
                 let _ = out.send(Ok(None));
                 for (turn, text, voice) in jobs {
+                    while wait.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                     if turn != current.load(Ordering::Relaxed) {
                         continue;
                     }
@@ -437,7 +615,12 @@ impl Maker {
                 let _ = out.send(Err(e));
             }
         });
-        Self { tx, rx, latest }
+        Self {
+            tx,
+            rx,
+            latest,
+            hold,
+        }
     }
 }
 struct Speech {
@@ -482,6 +665,12 @@ impl Speech {
         if rate != 0 && rate != SPOKEN_RATE as i32 {
             return Err("The voice model does not match this version of the app.".into());
         }
+        // The model pads every line with silence, which sounds like hesitation.
+        let sounds = |s: &i16| s.unsigned_abs() > 250;
+        let end = pcm.iter().rposition(sounds).map_or(0, |i| i + 1);
+        pcm.truncate(end + SPOKEN_RATE as usize / 7);
+        let start = pcm.iter().position(sounds).unwrap_or(pcm.len());
+        pcm.drain(..start.saturating_sub(SPOKEN_RATE as usize / 50));
         Ok(pcm)
     }
 }
@@ -514,6 +703,11 @@ const HEAD: u32 = size_of::<WAVEHDR>() as u32;
 struct Player {
     handle: HWAVEOUT,
     queue: VecDeque<(Box<WAVEHDR>, Box<[i16]>, f32)>,
+    // The lengths of texts that have not started to sound, and how many pieces
+    // of sound come before each one that is queued.
+    unsaid: VecDeque<usize>,
+    starts: VecDeque<usize>,
+    paused: bool,
 }
 impl Player {
     fn open() -> Result<Self, String> {
@@ -524,11 +718,17 @@ impl Player {
         Ok(Self {
             handle,
             queue: VecDeque::new(),
+            unsaid: VecDeque::new(),
+            starts: VecDeque::new(),
+            paused: false,
         })
     }
     fn play(&mut self, pcm: &[i16]) -> Result<(), String> {
+        self.starts.push_back(self.queue.len());
         for part in pcm.chunks(SPOKEN_RATE as usize / 25) {
             let mut data: Box<[i16]> = part.into();
+            #[cfg(test)]
+            data.fill(0);
             let mut head = Box::new(WAVEHDR {
                 lpData: data.as_mut_ptr().cast(),
                 dwBufferLength: (data.len() * 2) as u32,
@@ -549,14 +749,39 @@ impl Player {
         while self.queue.front().is_some_and(|(h, ..)| finished(h)) {
             let (mut head, ..) = self.queue.pop_front().unwrap();
             unsafe { waveOutUnprepareHeader(self.handle, &mut *head, HEAD) };
+            for s in &mut self.starts {
+                *s = s.saturating_sub(1);
+            }
+        }
+        while self.starts.front() == Some(&0) && !self.paused {
+            self.starts.pop_front();
+            self.unsaid.pop_front();
+        }
+    }
+    fn pause(&mut self, on: bool) {
+        if self.paused != on {
+            self.paused = on;
+            unsafe {
+                match on {
+                    true => waveOutPause(self.handle),
+                    false => waveOutRestart(self.handle),
+                }
+            };
         }
     }
     fn stop(&mut self) {
         unsafe { waveOutReset(self.handle) };
         self.reap();
+        self.pause(false);
+        self.unsaid.clear();
+        self.starts.clear();
     }
     fn playing(&self) -> bool {
-        !self.queue.is_empty()
+        !self.paused && self.left() > 0
+    }
+    // Pieces of 40 ms still to be heard.
+    fn left(&self) -> usize {
+        self.queue.len()
     }
     fn level(&self) -> f32 {
         self.queue.front().map_or(0., |(_, _, l)| *l)
@@ -566,6 +791,83 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.stop();
         unsafe { waveOutClose(self.handle) };
+    }
+}
+
+// The microphone without our own voice in it, or as it is if Windows cannot.
+enum Ear {
+    // Its handle, sound that does not fill a frame yet, and when it began.
+    Clean(*mut c_void, Zeroizing<Vec<i16>>, Option<std::time::Instant>),
+    Plain(Mic),
+    #[cfg(test)]
+    Script(std::time::Instant, usize, Vec<i16>),
+}
+// Tests must not listen to the room or talk into it.
+#[cfg(test)]
+static SCRIPT: std::sync::Mutex<Option<Vec<i16>>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+static LEAK: AtomicU32 = AtomicU32::new(0);
+impl Ear {
+    fn open() -> Result<Self, String> {
+        #[cfg(test)]
+        if let Some(s) = SCRIPT.lock().unwrap().take() {
+            return Ok(Self::Script(std::time::Instant::now(), 0, s));
+        }
+        let ear = unsafe { ear_open() };
+        if ear.is_null() {
+            return Ok(Self::Plain(Mic::open()?));
+        }
+        let begun = Some(std::time::Instant::now());
+        Ok(Self::Clean(ear, Zeroizing::new(Vec::new()), begun))
+    }
+    fn frames(&mut self) -> Result<Vec<Zeroizing<Vec<i16>>>, String> {
+        extern "C" fn keep(arg: *mut c_void, samples: *const i16, n: i32) {
+            let samples = unsafe { std::slice::from_raw_parts(samples, n as usize) };
+            unsafe { &mut *arg.cast::<Vec<i16>>() }.extend_from_slice(samples);
+        }
+        let (ear, rest, begun) = match self {
+            Self::Plain(mic) => return mic.frames(),
+            Self::Clean(ear, rest, begun) => (*ear, rest, begun),
+            #[cfg(test)]
+            Self::Script(begun, at, pcm) => {
+                let due = (begun.elapsed().as_millis() / 20) as usize;
+                let leak = LEAK.load(Ordering::Relaxed) as i16;
+                let frame = |i| {
+                    let own = pcm.iter().skip(i * FRAME).chain(std::iter::repeat(&0));
+                    let mix = |(k, s): (usize, &i16)| s + if k % 40 < 20 { leak } else { -leak };
+                    Zeroizing::new(own.take(FRAME).enumerate().map(mix).collect())
+                };
+                let out = (*at..due).map(frame).collect();
+                *at = due;
+                return Ok(out);
+            }
+        };
+        let alive = unsafe { ear_read(ear, keep, (&raw mut **rest).cast()) };
+        if !rest.is_empty() {
+            *begun = None;
+        }
+        // Some devices open but never deliver.
+        if !alive || begun.is_some_and(|b| b.elapsed() > Duration::from_secs(2)) {
+            *self = Self::Plain(Mic::open()?);
+            return Ok(Vec::new());
+        }
+        let whole = rest.len() / FRAME * FRAME;
+        let out = rest[..whole].chunks(FRAME);
+        let out = out.map(|f| Zeroizing::new(f.to_vec())).collect();
+        rest.drain(..whole);
+        Ok(out)
+    }
+}
+impl Drop for Maker {
+    fn drop(&mut self) {
+        self.hold.store(false, Ordering::Relaxed);
+    }
+}
+impl Drop for Ear {
+    fn drop(&mut self) {
+        if let Self::Clean(ear, ..) = self {
+            unsafe { ear_close(*ear) };
+        }
     }
 }
 
@@ -642,7 +944,13 @@ impl Drop for Mic {
 
 // whisper.cpp ships its own ggml build, which cannot share a process with
 // llama.cpp's, so it runs as a hidden child. Audio goes in through a pipe.
-fn transcribe(exe: &Path, model: &Path, pcm: &[i16]) -> Result<String, String> {
+// Gives up, with no text, once the words are no longer wanted.
+fn transcribe(
+    exe: &Path,
+    model: &Path,
+    pcm: &[i16],
+    wanted: &dyn Fn() -> bool,
+) -> Result<Option<String>, String> {
     let fail = |e: std::io::Error| format!("Speech recognition failed: {e}");
     let mut child = Command::new(exe)
         .arg("-m")
@@ -659,12 +967,21 @@ fn transcribe(exe: &Path, model: &Path, pcm: &[i16]) -> Result<String, String> {
         .spawn()
         .map_err(fail)?;
     let sent = child.stdin.take().unwrap().write_all(&wav(pcm));
+    // A transcript is far smaller than the pipe, so it cannot block on us.
+    while child.try_wait().map_err(fail)?.is_none() {
+        if !wanted() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
     let out = child.wait_with_output().map_err(fail)?;
     sent.map_err(fail)?;
     if !out.status.success() {
         return Err("Speech recognition failed. Reinstall the speech model.".into());
     }
-    Ok(clean(&String::from_utf8_lossy(&out.stdout)))
+    Ok(Some(clean(&String::from_utf8_lossy(&out.stdout))))
 }
 fn wav(pcm: &[i16]) -> Zeroizing<Vec<u8>> {
     let bytes = (pcm.len() * 2) as u32;
@@ -764,19 +1081,33 @@ mod tests {
     #[test]
     fn detects_speech_and_ignores_its_own_echo() {
         let mut v = Vad::default();
-        let mut feed = |level, n, speaking| -> Vec<Edge> {
+        let feed = |v: &mut Vad, level, n, speaking| -> Vec<Edge> {
             (0..n)
                 .map(|_| v.push(level, speaking))
                 .filter(|e| *e != Edge::None)
                 .collect()
         };
-        assert!(feed(80., 100, false).is_empty(), "room noise");
-        assert!(feed(3000., 3, false).is_empty(), "a click");
-        assert_eq!(feed(2000., 50, false), [Edge::Start]);
-        assert!(feed(80., 30, false).is_empty(), "a short pause");
-        assert_eq!(feed(80., 40, false), [Edge::End]);
-        assert!(feed(900., 200, true).is_empty(), "our own voice");
-        assert_eq!(feed(2500., 30, true), [Edge::Start], "talking over it");
+        assert!(feed(&mut v, 80., 100, false).is_empty(), "room noise");
+        assert!(feed(&mut v, 3000., 3, false).is_empty(), "a click");
+        assert_eq!(feed(&mut v, 2000., 50, false), [Edge::Start]);
+        assert_eq!(feed(&mut v, 80., 30, false), [Edge::Lull], "a pause");
+        assert!(feed(&mut v, 2000., 2, false).is_empty(), "a click in it");
+        assert_eq!(feed(&mut v, 2000., 20, false), [Edge::Again]);
+        v.rest();
+        assert!(feed(&mut v, 900., 200, true).is_empty(), "our own voice");
+        assert_eq!(feed(&mut v, 1500., 4, true), [Edge::Probe], "a louder bit");
+        assert_eq!(feed(&mut v, 80., 30, true), [Edge::Resume], "was our echo");
+        assert_eq!(feed(&mut v, 2500., 4, true), [Edge::Probe]);
+        assert_eq!(feed(&mut v, 2000., 15, false), [Edge::Start], "talks over");
+        assert!(v.active);
+    }
+
+    #[test]
+    fn waits_longer_when_a_sentence_is_unfinished() {
+        let p = |s| patience(s, Mode::HandsFree);
+        assert!(p("What time is it?") < 20);
+        assert!(p("I was thinking and.") > 60 && p("So, um...") > 60);
+        assert!(nod("Mm-hmm.") && nod("Yeah, okay.") && !nod("Wait, stop."));
     }
 
     #[test]
@@ -786,6 +1117,68 @@ mod tests {
         assert!(audible(&[2000; 16000]));
     }
 
+    // A caller made of our own voices, over speakers that leak into the microphone.
+    #[test]
+    #[ignore = "Uses the installed speech models"]
+    fn a_caller_can_talk_over_the_reply() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let models = root.join("models");
+        let dir = models.join(crate::catalog::VOICE_DIR);
+        let speech = Speech::open(&root.join("runtime/voice"), &dir, false).unwrap();
+        let line = |text: &str| -> Vec<i16> {
+            let pcm = speech.make(text, 16).unwrap();
+            (0..pcm.len() * 2 / 3).map(|i| pcm[i * 3 / 2]).collect()
+        };
+        let quiet = |s: f32| vec![0i16; (s * RATE as f32) as usize];
+        let (nod, cut) = (line("Yeah, okay."), line("Wait, tell me about Paris."));
+        drop(speech);
+        let nods = 6.;
+        let cuts = nods + 3. + nod.len() as f32 / RATE as f32;
+        let ends = cuts + cut.len() as f32 / RATE as f32;
+        let script = [quiet(nods), nod, quiet(3.), cut, quiet(6.)].concat();
+        *SCRIPT.lock().unwrap() = Some(script);
+        let voice = Voice::start(root, &models, Mode::HandsFree, || {});
+        let begun = std::time::Instant::now();
+        voice.say(
+            &"This is a long reply that goes on and on about nothing. ".repeat(12),
+            0,
+        );
+        let now = || begun.elapsed().as_secs_f32();
+        let (mut silent, mut barge, mut spoke) = (None, None, 0);
+        let mut was = State::Loading;
+        while now() < ends + 4. {
+            let state = voice.state();
+            if state != was {
+                println!("{:5.2} {state:?}", now());
+                was = state;
+            }
+            spoke += i32::from(state == State::Speaking);
+            if now() > cuts && state != State::Speaking && silent.is_none() {
+                silent = Some(now() - cuts);
+            }
+            match voice.events.try_recv() {
+                Ok(Event::Barge(n)) => {
+                    assert!(n > 0, "part of it was never spoken");
+                    barge = Some(now());
+                }
+                Ok(Event::Heard(t)) => {
+                    println!("{:5.2} heard {t:?}", now());
+                    assert!(t.contains("Paris") && barge.is_some());
+                    println!(
+                        "quiet {:.2} s after they began, answers {:.2} s after they ended",
+                        silent.unwrap(),
+                        now() - ends
+                    );
+                    assert!(now() > cuts && spoke > 100);
+                    return;
+                }
+                Ok(Event::Error(e)) => panic!("{e}"),
+                _ => {}
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("nobody was heard");
+    }
     #[test]
     #[ignore = "Uses the speakers and the installed speech models"]
     fn speak_and_transcribe() {
@@ -823,7 +1216,9 @@ mod tests {
                 &root.join("runtime/whisper/whisper-cli.exe"),
                 &models.join(crate::catalog::SPEECH_FILE),
                 &pcm,
+                &|| true,
             )
+            .unwrap()
             .unwrap();
             println!(
                 "{:9} {:.1}s of audio in {made:?}, heard in {:?}: {text}",

@@ -230,9 +230,9 @@ fn main() {
             }
         };
         if let Err(e) = agent::run(
-            &mut engine,
-            &model.into(),
-            1,
+            &mut |system, msgs, send| {
+                engine.generate(system, msgs, &model.into(), 1, &stop, true, send)
+            },
             &mut session,
             &mut msgs,
             &stop,

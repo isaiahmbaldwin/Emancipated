@@ -1,5 +1,6 @@
 use crate::catalog::CustomModel;
 use crate::engine::Turn;
+use crate::learned::Learned;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -32,6 +33,12 @@ pub struct Library {
     // What runs Freedom mode: a place in freedom::CLOUD, or LOCAL plus a model.
     #[serde(default)]
     pub brain: usize,
+    // What Freedom has picked up from the user's tasks.
+    #[serde(default)]
+    pub learned: Learned,
+    // Freedom starts with the microphone on.
+    #[serde(default)]
+    pub free_mic: bool,
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Chat {

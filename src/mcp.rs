@@ -179,7 +179,7 @@ impl Server {
                     w => CLOUD.iter().find(|c| c.name.to_lowercase().contains(w)),
                 };
                 let mut brain = match cloud {
-                    Some(c) => Brain::cloud(c)?,
+                    Some(c) => Brain::freedom(c)?,
                     None => {
                         // Not one that always thinks first: too slow for this.
                         let model = match want.as_str() {

@@ -2,9 +2,11 @@
 //! inference engine, agent, Freedom mode, MCP server, voice, encrypted vault, and the shared visual style.
 pub mod agent;
 pub mod catalog;
+pub mod cloud;
 pub mod desktop;
 pub mod engine;
 pub mod freedom;
+pub mod learned;
 pub mod mark;
 pub mod mcp;
 pub mod style;
