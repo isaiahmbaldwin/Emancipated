@@ -44,6 +44,17 @@ fn main() {
             pixels.extend(color);
         }
     }
+    // Round the tile corners (squircle-style) by clearing alpha outside a rounded rect.
+    let rad = 14.0f32;
+    for y in 0..64 {
+        for x in 0..64 {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (cx, cy) = (px.clamp(rad, 64.0 - rad), py.clamp(rad, 64.0 - rad));
+            if (px - cx).hypot(py - cy) > rad {
+                pixels[(y * 64 + x) * 4 + 3] = 0;
+            }
+        }
+    }
     for row in pixels.chunks(256).rev() {
         for p in row.chunks(4) {
             ico.extend([p[2], p[1], p[0], p[3]]);

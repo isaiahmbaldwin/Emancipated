@@ -159,6 +159,11 @@ impl App {
         self.generation += 1;
         if let Some(t) = self.chat().and_then(|c| c.turns.last()) {
             (self.model, self.effort) = (t.model.min(MODELS.len() - 1), t.effort.min(2));
+        } else if private {
+            // Fresh incognito chats default to an uncensored model when installed.
+            if let Some(u) = [7usize, 9, 8].into_iter().find(|&i| self.catalog.ready[i]) {
+                self.model = u;
+            }
         }
     }
     fn submit(&mut self, ctx: &Context, retry: bool) {
@@ -529,33 +534,45 @@ impl App {
             self.switch(&ctx, false, Some(i));
         }
     }
+    // Collapsed menu: the logo stays pinned top-left and reopens the sidebar.
+    fn rail(&mut self, ui: &mut Ui, r: Rect) {
+        let c = palette(self.data.light);
+        let p = ui.painter().clone();
+        p.vline(r.right(), r.y_range(), Stroke::new(1.0_f32, c.edge));
+        let mark = pos2(r.center().x, r.top() + 30.);
+        let open = mouse(ui, "expand", rect(r.left(), r.top(), r.width(), 60.))
+            .on_hover_text("Show menu");
+        logo(&p, mark, 20., if open.hovered() { c.green } else { c.ink });
+        if open.clicked() {
+            self.collapsed = false;
+        }
+        if control(
+            ui,
+            "rail-plus",
+            rect(r.left() + 9., r.top() + 72., r.width() - 18., 38.),
+            "+",
+            c,
+        )
+        .on_hover_text("New chat")
+        .clicked()
+        {
+            self.switch(ui.ctx(), self.private.is_some(), None);
+        }
+    }
+
     fn bar(&mut self, ui: &mut Ui, r: Rect) {
         let c = palette(self.data.light);
         let mut x = r.left();
         let y = r.top();
-        if self.collapsed {
-            if control(ui, "reopen", rect(x, y, 65., 38.), "MENU", c).clicked() {
-                self.collapsed = false;
-            }
-            x += 73.;
-            if control(ui, "plus", rect(x, y, 38., 38.), "+", c)
-                .on_hover_text("New chat")
-                .clicked()
-            {
-                self.switch(ui.ctx(), self.private.is_some(), None);
-            }
-            x += 46.;
-        }
-        let model = rect(x, y, 190., 38.);
-        if control(
-            ui,
-            "models",
-            model,
-            &MODELS[self.model].name.to_uppercase(),
-            c,
-        )
-        .clicked()
-        {
+        // Model selector grows to fit the name so long titles never clip.
+        let name = MODELS[self.model].name.to_uppercase();
+        let text_w = ui
+            .painter()
+            .layout_no_wrap(name.clone(), mono(12.5), c.ink)
+            .size()
+            .x;
+        let model = rect(x, y, (text_w + 56.).max(150.), 38.);
+        if control(ui, "models", model, &name, c).clicked() {
             self.dialog = Some(Dialog::Models);
         }
         let v = model.right_center() - vec2(15., 0.);
@@ -563,7 +580,7 @@ impl App {
             vec![v - vec2(4., 2.), v + vec2(0., 2.), v + vec2(4., -2.)],
             Stroke::new(1.4_f32, c.green),
         ));
-        x += 198.;
+        x = model.right() + 8.;
         if self.active.is_some() && !self.busy {
             if control(ui, "rename", rect(x, y, 74., 38.), "RENAME", c).clicked() {
                 self.edit = self.chat().unwrap().title.clone();
@@ -1158,14 +1175,16 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 let r = ui.max_rect();
                 let width = if self.collapsed {
-                    0.
+                    56.
                 } else if r.width() < 960. {
                     210.
                 } else {
                     248.
                 };
                 let sidebar = rect(r.left(), r.top(), width, r.height());
-                if !self.collapsed {
+                if self.collapsed {
+                    self.rail(ui, sidebar);
+                } else {
                     self.sidebar(ui, sidebar);
                 }
                 self.center(
