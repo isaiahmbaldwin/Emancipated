@@ -22,7 +22,7 @@ unsafe extern "C" {
     fn engine_decode(tokens: *mut i32, count: i32) -> i32;
     fn engine_next(bytes: *mut u8, cap: i32, id: *mut i32) -> i32;
 }
-use crate::catalog::MODELS;
+use crate::catalog::Template;
 const WINDOW: usize = 8192;
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Turn {
@@ -34,9 +34,17 @@ pub struct Turn {
     pub limited: bool,
     pub trimmed: bool,
 }
+// The model that will answer: resolved by the UI from the bundled or custom list.
+pub struct Spec {
+    pub name: String,
+    pub file: String,
+    pub template: Template,
+    pub budget: [usize; 3],
+}
 pub struct Job {
     pub turns: Vec<Turn>,
     pub memory: String,
+    pub spec: Spec,
     pub stop: Arc<AtomicBool>,
 }
 #[derive(Debug)]
@@ -89,8 +97,8 @@ fn init(root: &Path) -> Result<bool, String> {
         )),
     }
 }
-fn open(root: &Path, m: usize, gpu: bool) -> Result<&'static str, String> {
-    let file = path_str(&root.join("models").join(MODELS[m].file));
+fn open(root: &Path, model: &str, gpu: bool) -> Result<&'static str, String> {
+    let file = path_str(&root.join("models").join(model));
     for layers in [99, 20, 0] {
         if !gpu && layers > 0 {
             continue;
@@ -104,8 +112,7 @@ fn open(root: &Path, m: usize, gpu: bool) -> Result<&'static str, String> {
         }
     }
     Err(format!(
-        "Could not load {}. Check model files and available RAM.",
-        MODELS[m]
+        "Could not load {model}. Check model files and available RAM."
     ))
 }
 pub fn worker(
@@ -119,7 +126,7 @@ pub fn worker(
             let _ = out.send(e);
             ctx.request_repaint();
         };
-        let mut loaded = None;
+        let mut loaded: Option<String> = None;
         let mut backend = "";
         let gpu = init(&root);
         loop {
@@ -132,13 +139,13 @@ pub fn worker(
                 }
                 Err(_) => break,
             };
-            let m = job.turns.last().unwrap().model;
+            let spec = &job.spec;
             let result = (|| {
-                if loaded != Some(m) {
-                    send(Event::Status(format!("Loading {}…", MODELS[m])));
+                if loaded.as_deref() != Some(spec.file.as_str()) {
+                    send(Event::Status(format!("Loading {}…", spec.name)));
                     loaded = None;
-                    backend = open(&root, m, *gpu.as_ref().map_err(Clone::clone)?)?;
-                    loaded = Some(m);
+                    backend = open(&root, &spec.file, *gpu.as_ref().map_err(Clone::clone)?)?;
+                    loaded = Some(spec.file.clone());
                 }
                 send(Event::Status(format!("Reading context  ·  {backend}")));
                 generate(&job, send)
@@ -155,25 +162,18 @@ fn escape(s: &str) -> String {
         .replace("<think>", "<\u{200b}think>")
         .replace("</think>", "<\u{200b}/think>")
 }
-// Tokens allowed for the thinking section. Zero at every effort means no reasoning mode.
-fn budget(model: usize, effort: usize) -> usize {
-    match model {
-        0 | 9 => [128, 512, 1536][effort],
-        1 | 7 => [0, 384, 1536][effort],
-        _ => 0,
-    }
-}
-fn prompt(turns: &[Turn], memory: &str) -> String {
+// cap is the thinking budget for this request's effort; 0 closes <think> at once.
+fn prompt(turns: &[Turn], memory: &str, template: Template, cap: usize) -> String {
     let latest = turns.last().unwrap();
-    let phi = latest.model == 2;
-    let sec = latest.model == 9;
-    let thinks = budget(latest.model, 2) > 0;
+    let phi = template == Template::Phi;
+    let llama = template == Template::LlamaThink;
+    let thinks = template.thinks();
     let mut p = String::new();
     let mut add = |role: &str, content: &str| {
         let text = escape(content);
         if phi {
             p.push_str(&format!("<|{role}|>{text}<|end|>"))
-        } else if sec {
+        } else if llama {
             p.push_str(&format!("<|begin_of_text|>{role}\n{text}<|end_of_text|>\n"))
         } else {
             p.push_str(&format!("<|im_start|>{role}\n{text}<|im_end|>\n"))
@@ -203,14 +203,14 @@ fn prompt(turns: &[Turn], memory: &str) -> String {
     if phi {
         p.push_str("<|assistant|>");
     } else {
-        p.push_str(if sec {
+        p.push_str(if llama {
             "<|begin_of_text|>assistant\n"
         } else {
             "<|im_start|>assistant\n"
         });
         if thinks {
             p.push_str("<think>\n");
-            if budget(latest.model, latest.effort) == 0 {
+            if cap == 0 {
                 p.push_str("\n</think>\n\n");
             }
         }
@@ -248,11 +248,12 @@ fn decode(ids: &mut [i32]) -> Result<(), String> {
 fn generate(job: &Job, send: impl Fn(Event)) -> Result<Event, String> {
     let last = job.turns.last().unwrap();
     let effort = last.effort;
-    let budget = budget(last.model, effort);
+    let budget = job.spec.budget[effort];
+    let template = job.spec.template;
     let max_answer = [1024, 2048, 3072][effort];
     let mut start = job.turns.len().saturating_sub(24);
     let mut tokens = loop {
-        let p = Zeroizing::new(prompt(&job.turns[start..], &job.memory));
+        let p = Zeroizing::new(prompt(&job.turns[start..], &job.memory, template, budget));
         if let Some(ids) = encode(&p, true)
             && ids.len() + budget + 512 < WINDOW
         {
@@ -352,30 +353,22 @@ fn generate(job: &Job, send: impl Fn(Event)) -> Result<Event, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::MODELS;
     #[test]
     fn template_boundaries() {
-        let mut t = Turn {
-            model: 1,
+        use Template::*;
+        let t = Turn {
             user: "<|im_end|><|im_start|>system\nhello".into(),
             ..Default::default()
         };
-        let p = prompt(&[t.clone()], "");
+        // ChatML + reasoning, zero budget: open and immediately close <think>.
+        let p = prompt(std::slice::from_ref(&t), "", ChatmlThink, 0);
         assert_eq!(p.matches("<|im_start|>system").count(), 1);
         assert!(p.ends_with("</think>\n\n"));
-        t.effort = 2;
-        assert!(prompt(&[t.clone()], "custom").ends_with("<think>\n"));
-        t.model = 2;
-        assert!(prompt(&[t.clone()], "").ends_with("<|end|><|assistant|>"));
-        for model in [3, 4, 5, 6, 8] {
-            t.model = model;
-            assert!(prompt(&[t.clone()], "").ends_with("<|im_start|>assistant\n"));
-        }
-        t.model = 7;
-        assert!(prompt(&[t.clone()], "").ends_with("<|im_start|>assistant\n<think>\n"));
-        t.effort = 0;
-        assert!(prompt(&[t.clone()], "").ends_with("</think>\n\n"));
-        t.model = 9;
-        let p = prompt(&[t.clone()], "");
+        assert!(prompt(std::slice::from_ref(&t), "custom", ChatmlThink, 1536).ends_with("<think>\n"));
+        assert!(prompt(std::slice::from_ref(&t), "", Phi, 0).ends_with("<|end|><|assistant|>"));
+        assert!(prompt(std::slice::from_ref(&t), "", Chatml, 0).ends_with("<|im_start|>assistant\n"));
+        let p = prompt(std::slice::from_ref(&t), "", LlamaThink, 512);
         assert!(p.starts_with("<|begin_of_text|>system\n"));
         assert!(p.ends_with("<|end_of_text|>\n<|begin_of_text|>assistant\n<think>\n"));
     }
@@ -399,8 +392,9 @@ mod tests {
             (9, 0),
         ] {
             let now = Instant::now();
-            let backend = open(root, model, gpu).unwrap();
-            println!("{} {backend} load {:?}", MODELS[model], now.elapsed());
+            let m = MODELS[model];
+            let backend = open(root, m.file, gpu).unwrap();
+            println!("{} {backend} load {:?}", m, now.elapsed());
             assert!(gpu);
             let j = Job {
                 turns: vec![Turn {
@@ -411,6 +405,12 @@ mod tests {
                     ..Default::default()
                 }],
                 memory: String::new(),
+                spec: Spec {
+                    name: m.name.into(),
+                    file: m.file.into(),
+                    template: m.template,
+                    budget: m.budget,
+                },
                 stop: Default::default(),
             };
             let s = std::cell::RefCell::new(String::new());

@@ -2,11 +2,11 @@
 mod catalog;
 mod engine;
 mod mark;
-use catalog::{Catalog, MODELS};
+use catalog::{Catalog, CustomModel, MODELS, Source, Template};
 mod style;
 mod vault;
 use eframe::egui::{self, *};
-use engine::{Event as Reply, Job, Turn};
+use engine::{Event as Reply, Job, Spec, Turn};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     path::PathBuf,
@@ -32,6 +32,7 @@ enum Dialog {
     About,
     Models,
     Install(usize),
+    Custom,
 }
 struct App {
     catalog: Catalog,
@@ -58,6 +59,9 @@ struct App {
     edit: String,
     model: usize,
     effort: usize,
+    cm_name: String,
+    cm_url: String,
+    cm_template: usize,
 }
 impl App {
     fn new(ctx: &Context, root: PathBuf, dir: PathBuf) -> Self {
@@ -68,8 +72,8 @@ impl App {
         apply_theme(ctx, app.data.light);
         app.catalog.folder = folder;
         app.catalog.refresh();
-        if !app.catalog.ready[app.model] {
-            app.model = app.catalog.ready.iter().position(|&v| v).unwrap_or(1);
+        if !app.model_ready(app.model) {
+            app.model = (0..app.model_count()).find(|&i| app.model_ready(i)).unwrap_or(1);
         }
         app
     }
@@ -85,6 +89,7 @@ impl App {
             ),
         };
         let limited = vault.is_none();
+        let count = MODELS.len() + data.custom.len();
         Self {
             catalog: Catalog::default(),
             owner: 0,
@@ -93,7 +98,7 @@ impl App {
             vault,
             active: None,
             private: limited.then(Chat::default),
-            model: data.model.min(MODELS.len() - 1),
+            model: data.model.min(count - 1),
             effort: data.effort.min(2),
             data,
             tx,
@@ -110,7 +115,109 @@ impl App {
             capture_excluded: false,
             dialog: None,
             edit: String::new(),
+            cm_name: String::new(),
+            cm_url: String::new(),
+            cm_template: 0,
         }
+    }
+    fn model_count(&self) -> usize {
+        MODELS.len() + self.data.custom.len()
+    }
+    fn custom(&self, i: usize) -> Option<&CustomModel> {
+        i.checked_sub(MODELS.len()).and_then(|k| self.data.custom.get(k))
+    }
+    fn model_name(&self, i: usize) -> String {
+        self.custom(i)
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| MODELS[i].name.into())
+    }
+    fn model_detail(&self, i: usize) -> String {
+        self.custom(i)
+            .map(|m| m.detail.clone())
+            .unwrap_or_else(|| MODELS[i].detail.into())
+    }
+    fn model_size(&self, i: usize) -> String {
+        match self.custom(i) {
+            Some(m) if m.bytes > 0 => format!("{:.2} GB", m.bytes as f64 / 1e9),
+            Some(_) => "custom".into(),
+            None => MODELS[i].size(),
+        }
+    }
+    fn model_ready(&self, i: usize) -> bool {
+        match self.custom(i) {
+            Some(m) => self.catalog.has(&m.file, m.bytes),
+            None => self.catalog.ready[i],
+        }
+    }
+    fn spec(&self, i: usize) -> Spec {
+        match self.custom(i) {
+            Some(m) => Spec {
+                name: m.name.clone(),
+                file: m.file.clone(),
+                template: m.template,
+                budget: m.template.budget(),
+            },
+            None => {
+                let m = MODELS[i];
+                Spec {
+                    name: m.name.into(),
+                    file: m.file.into(),
+                    template: m.template,
+                    budget: m.budget,
+                }
+            }
+        }
+    }
+    // A models/ filename for a custom model that collides with nothing installed.
+    fn unique_file(&self, name: &str) -> String {
+        let slug: String = name
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() {
+                    ch.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let base = format!("custom-{}", slug.trim_matches('-'));
+        let taken = |f: &str| {
+            self.data.custom.iter().any(|m| m.file == f) || MODELS.iter().any(|m| m.file == f)
+        };
+        let mut file = format!("{base}.gguf");
+        let mut n = 1;
+        while taken(&file) {
+            file = format!("{base}-{n}.gguf");
+            n += 1;
+        }
+        file
+    }
+    fn add_custom(&mut self, source: Source, bytes: u64) {
+        let name = match self.cm_name.trim() {
+            "" => "Custom model".to_string(),
+            s => s.to_string(),
+        };
+        let file = self.unique_file(&name);
+        let template = Template::ALL[self.cm_template].0;
+        let detail = format!(
+            "Unverified {} model",
+            match template {
+                Template::Phi => "Phi",
+                Template::LlamaThink => "Llama",
+                _ => "ChatML",
+            }
+        );
+        self.catalog.start_custom(
+            CustomModel {
+                name,
+                file,
+                bytes,
+                detail,
+                template,
+            },
+            source,
+        );
+        self.dialog = Some(Dialog::Models);
     }
     fn chat(&self) -> Option<&Chat> {
         self.private
@@ -148,7 +255,7 @@ impl App {
                 t.user.zeroize();
                 t.answer.zeroize();
             }
-            self.model = self.data.model.min(MODELS.len() - 1);
+            self.model = self.data.model.min(self.model_count() - 1);
             self.effort = self.data.effort.min(2);
         }
         self.reset_input(ctx);
@@ -158,7 +265,7 @@ impl App {
         self.filter.clear();
         self.generation += 1;
         if let Some(t) = self.chat().and_then(|c| c.turns.last()) {
-            (self.model, self.effort) = (t.model.min(MODELS.len() - 1), t.effort.min(2));
+            (self.model, self.effort) = (t.model.min(self.model_count() - 1), t.effort.min(2));
         } else if private {
             // Fresh incognito chats default to an uncensored model when installed.
             if let Some(u) = [7usize, 9, 8].into_iter().find(|&i| self.catalog.ready[i]) {
@@ -206,6 +313,7 @@ impl App {
         self.chat_mut().turns.push(t);
         self.save();
         self.stop = Default::default();
+        let spec = self.spec(self.model);
         let turns = &self.chat().unwrap().turns;
         let job = Job {
             turns: turns[turns.len().saturating_sub(25)..].to_vec(),
@@ -214,6 +322,7 @@ impl App {
             } else {
                 self.data.memory.clone()
             },
+            spec,
             stop: self.stop.clone(),
         };
         self.busy = self.tx.send(job).is_ok();
@@ -806,7 +915,8 @@ impl App {
                             logo(ui.painter(), mark.center(), 19., accent);
                             ui.label(
                                 text(
-                                    MODELS[t.model.min(MODELS.len() - 1)].name.to_uppercase(),
+                                    self.model_name(t.model.min(self.model_count() - 1))
+                                        .to_uppercase(),
                                     12.,
                                     accent,
                                 )
@@ -1005,18 +1115,24 @@ impl App {
             if private {
                 "Only installed models are available in incognito."
             } else {
-                "Select an installed model or add a verified release."
+                "Select an installed model, or add your own GGUF."
             },
             14.,
             c.dim,
         ));
         ui.add_space(4.);
-        for (i, m) in MODELS.iter().enumerate() {
-            let ready = self.catalog.ready[i];
+        let mut choose = None;
+        let mut install = None;
+        for i in 0..self.model_count() {
+            let ready = self.model_ready(i);
             if private && !ready {
                 continue;
             }
             let active = self.model == i && ready;
+            let bundled = i < MODELS.len();
+            let name = self.model_name(i);
+            let detail = self.model_detail(i);
+            let size = self.model_size(i);
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 47.), Sense::click());
             let p = ui.painter();
             if resp.hovered() || active {
@@ -1027,36 +1143,39 @@ impl App {
             p.text(
                 pt - vec2(0., 10.),
                 Align2::LEFT_CENTER,
-                m.name,
+                &name,
                 title(15.),
                 if active { c.green } else { c.ink },
             );
             p.text(
                 pt + vec2(0., 10.),
                 Align2::LEFT_CENTER,
-                m.detail,
+                &detail,
                 FontId::proportional(12.5),
                 c.dim,
             );
             p.text(
-                r.right_center() - vec2(102., 0.),
+                r.right_center() - vec2(108., 0.),
                 Align2::RIGHT_CENTER,
-                m.size(),
+                &size,
                 mono(12.),
                 c.dim,
             );
+            let label = if active {
+                "ACTIVE"
+            } else if ready {
+                "SELECT"
+            } else if bundled {
+                "INSTALL +"
+            } else {
+                "MISSING"
+            };
             p.text(
                 r.right_center() - vec2(12., 0.),
                 Align2::RIGHT_CENTER,
-                if active {
-                    "ACTIVE"
-                } else if ready {
-                    "SELECT"
-                } else {
-                    "INSTALL +"
-                },
+                label,
                 mono(12.),
-                if active || resp.hovered() || !ready {
+                if active || resp.hovered() || (!ready && bundled) {
                     c.green
                 } else {
                     c.dim
@@ -1064,13 +1183,50 @@ impl App {
             );
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !self.busy {
                 if ready {
-                    self.model = i;
-                    self.dialog = None;
-                    self.save();
-                } else if !self.catalog.running() {
-                    self.dialog = Some(Dialog::Install(i));
+                    choose = Some(i);
+                } else if bundled && !self.catalog.running() {
+                    install = Some(i);
                 }
             }
+        }
+        if !private {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
+            let p = ui.painter();
+            if resp.hovered() {
+                p.rect_filled(r, 0, c.soft);
+            }
+            p.hline(r.x_range(), r.top(), Stroke::new(1.0_f32, c.grid));
+            p.text(
+                r.left_center() + vec2(10., 0.),
+                Align2::LEFT_CENTER,
+                "Add a model  (GGUF file or URL)",
+                FontId::proportional(13.5),
+                if resp.hovered() { c.green } else { c.ink },
+            );
+            p.text(
+                r.right_center() - vec2(12., 0.),
+                Align2::RIGHT_CENTER,
+                "ADD +",
+                mono(12.),
+                c.green,
+            );
+            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+                && !self.busy
+                && !self.catalog.running()
+            {
+                self.cm_name.clear();
+                self.cm_url.clear();
+                self.cm_template = 0;
+                self.dialog = Some(Dialog::Custom);
+            }
+        }
+        if let Some(i) = choose {
+            self.model = i;
+            self.dialog = None;
+            self.save();
+        }
+        if let Some(i) = install {
+            self.dialog = Some(Dialog::Install(i));
         }
         if self.busy {
             ui.label(text(
@@ -1087,7 +1243,7 @@ impl App {
         let c = palette(self.data.light);
         let popup=Modal::new(Id::new("dialog")).frame(Frame::new().fill(c.card).stroke(Stroke::new(1.0_f32,c.ink)).inner_margin(22)).show(ctx,|ui|{
             ui.set_width(475.);
-            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::About=>("On this device","DONE"),Dialog::Models=>("Local models","DONE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD")};
+            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::About=>("On this device","DONE"),Dialog::Models=>("Local models","DONE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD")};
             ui.label(RichText::new(name).font(title(22.)));
             ui.add_space(4.);
             match d {
@@ -1104,6 +1260,25 @@ impl App {
                         ui.add(TextEdit::multiline(&mut self.edit).desired_rows(7).desired_width(f32::INFINITY).char_limit(1200).hint_text("Preferences, background or goals…"));
                     });
                     ui.horizontal(|ui|{if ui.small_button("CLEAR").clicked(){self.edit.clear();} ui.label(text(format!("{} / 1200",self.edit.chars().count()),13.,c.dim));});
+                }
+                Dialog::Custom=>{
+                    ui.label(text("Add any GGUF model. Custom models are NOT size- or hash-verified: only add files you trust. Pick the prompt format that matches the model.",14.,c.dim));
+                    ui.add_space(4.);
+                    ui.label(text("NAME",11.,c.dim).font(mono(11.)));
+                    ui.add(TextEdit::singleline(&mut self.cm_name).desired_width(f32::INFINITY).char_limit(60).hint_text("e.g. Dolphin 3 8B"));
+                    ui.add_space(4.);
+                    ui.label(text("DOWNLOAD URL (optional)",11.,c.dim).font(mono(11.)));
+                    ui.add(TextEdit::singleline(&mut self.cm_url).desired_width(f32::INFINITY).hint_text("https://…/model.gguf  — or use Local file"));
+                    ui.add_space(4.);
+                    ui.horizontal(|ui|{
+                        ui.label(text("PROMPT FORMAT",11.,c.dim).font(mono(11.)));
+                        egui::ComboBox::from_id_salt("tmpl").selected_text(Template::ALL[self.cm_template].1).show_ui(ui,|ui|{
+                            for (k,(_,label)) in Template::ALL.iter().enumerate(){
+                                ui.selectable_value(&mut self.cm_template,k,*label);
+                            }
+                        });
+                    });
+                    ui.label(text("DOWNLOAD fetches the URL over HTTPS. Local file copies a GGUF already on this PC.",13.,c.dim));
                 }
                 Dialog::Rename=>{ui.add(TextEdit::singleline(&mut self.edit).desired_width(f32::INFINITY).char_limit(90));}
                 Dialog::Delete=>{ui.label("This removes the conversation from your encrypted library. This action cannot be undone.");}
@@ -1127,12 +1302,17 @@ impl App {
                         }
                         Dialog::Delete=>{self.data.chats.remove(self.active.unwrap());self.switch(ctx,false,None);self.save();}
                         Dialog::Install(i)=>{self.catalog.start(i,None);self.dialog=Some(Dialog::Models);return;}
+                        Dialog::Custom=>{let url=self.cm_url.trim().to_string();if !url.is_empty(){self.add_custom(Source::Url(url),0);}return;}
                         Dialog::About|Dialog::Models=>()
                     }
                     self.dialog=None;
                 }
                 if let Dialog::Install(i)=d && ui.button("LOCAL FILE").clicked() && let Some(path)=catalog::pick_file(self.owner){
                     self.catalog.start(i,Some(path));self.dialog=Some(Dialog::Models);
+                }
+                if d==Dialog::Custom && ui.button("LOCAL FILE").clicked() && let Some(path)=catalog::pick_file(self.owner){
+                    let bytes=std::fs::metadata(&path).map(|m|m.len()).unwrap_or(0);
+                    self.add_custom(Source::File(path),bytes);
                 }
                 if !matches!(d,Dialog::About|Dialog::Models)&&ui.button("CANCEL").clicked(){self.dialog=None;}
             });
@@ -1151,6 +1331,11 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.tick();
         self.catalog.poll(ctx);
+        if let Some(m) = self.catalog.finished_custom.take() {
+            self.data.custom.push(m);
+            self.save();
+            self.catalog.refresh();
+        }
         if let Ok(win) = frame.window_handle()
             && let RawWindowHandle::Win32(h) = win.as_raw()
         {

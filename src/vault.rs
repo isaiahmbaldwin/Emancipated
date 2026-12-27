@@ -1,3 +1,4 @@
+use crate::catalog::CustomModel;
 use crate::engine::Turn;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -17,6 +18,8 @@ pub struct Library {
     pub memory: String,
     pub model: usize,
     pub effort: usize,
+    #[serde(default)]
+    pub custom: Vec<CustomModel>,
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Chat {

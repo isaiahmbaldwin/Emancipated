@@ -1,4 +1,5 @@
 //! Append-only model IDs: the vault stores the index of each model.
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
@@ -17,12 +18,42 @@ use std::{
 };
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 
+// Prompt format + whether the model emits a <think> section. Drives engine::prompt.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Template {
+    Chatml,
+    ChatmlThink,
+    Phi,
+    LlamaThink,
+}
+impl Template {
+    pub fn thinks(self) -> bool {
+        matches!(self, Template::ChatmlThink | Template::LlamaThink)
+    }
+    // Reasoning-token caps per effort. Non-thinking templates never reason.
+    pub fn budget(self) -> [usize; 3] {
+        if self.thinks() {
+            [0, 384, 1536]
+        } else {
+            [0, 0, 0]
+        }
+    }
+    pub const ALL: [(Template, &'static str); 4] = [
+        (Template::Chatml, "ChatML (Qwen/SmolLM, no reasoning)"),
+        (Template::ChatmlThink, "ChatML + <think> (Qwen3)"),
+        (Template::Phi, "Phi-4"),
+        (Template::LlamaThink, "Llama + <think>"),
+    ];
+}
+
 #[derive(Clone, Copy)]
 pub struct Model {
     pub name: &'static str,
     pub file: &'static str,
     pub detail: &'static str,
     pub bytes: u64,
+    pub template: Template,
+    pub budget: [usize; 3],
     family: &'static str,
     extra: Option<&'static str>,
 }
@@ -31,12 +62,26 @@ impl fmt::Display for Model {
         f.write_str(self.name)
     }
 }
+
+// A model the user added at runtime. Not digest-verified like the bundled set.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CustomModel {
+    pub name: String,
+    pub file: String,
+    pub bytes: u64,
+    pub detail: String,
+    pub template: Template,
+}
+
+use Template::*;
 pub const MODELS: [Model; 10] = [
     Model {
         name: "Qwen3 4B",
         file: "qwen3-4b.gguf",
         detail: "Fast reasoning",
         bytes: 2497280480,
+        template: ChatmlThink,
+        budget: [128, 512, 1536],
         family: "library/qwen3",
         extra: None,
     },
@@ -45,6 +90,8 @@ pub const MODELS: [Model; 10] = [
         file: "qwen3-8b.gguf",
         detail: "General purpose + reasoning",
         bytes: 5225374496,
+        template: ChatmlThink,
+        budget: [0, 384, 1536],
         family: "library/qwen3",
         extra: None,
     },
@@ -53,6 +100,8 @@ pub const MODELS: [Model; 10] = [
         file: "phi4-mini.gguf",
         detail: "Instructions and writing",
         bytes: 2491874624,
+        template: Phi,
+        budget: [0, 0, 0],
         family: "library/phi4-mini",
         extra: None,
     },
@@ -61,6 +110,8 @@ pub const MODELS: [Model; 10] = [
         file: "qwen2.5-coder-7b.gguf",
         detail: "Programming and code review",
         bytes: 4683074048,
+        template: Chatml,
+        budget: [0, 0, 0],
         family: "library/qwen2.5-coder",
         extra: None,
     },
@@ -69,6 +120,8 @@ pub const MODELS: [Model; 10] = [
         file: "smollm2-1.7b.gguf",
         detail: "Lightweight chat",
         bytes: 1820414656,
+        template: Chatml,
+        budget: [0, 0, 0],
         family: "library/smollm2",
         extra: None,
     },
@@ -77,6 +130,8 @@ pub const MODELS: [Model; 10] = [
         file: "qwen2.5-1.5b.gguf",
         detail: "Compact multilingual chat",
         bytes: 986048512,
+        template: Chatml,
+        budget: [0, 0, 0],
         family: "library/qwen2.5",
         extra: Some("183715c435899236895da3869489cc30ac241476b4971a20285b1a462818a5b4"),
     },
@@ -85,6 +140,8 @@ pub const MODELS: [Model; 10] = [
         file: "qwen2.5-7b.gguf",
         detail: "Multilingual writing",
         bytes: 4683073952,
+        template: Chatml,
+        budget: [0, 0, 0],
         family: "library/qwen2.5",
         extra: Some("2bada8a7450677000f678be90653b85d364de7db25eb5ea54136ada5f3933730"),
     },
@@ -93,6 +150,8 @@ pub const MODELS: [Model; 10] = [
         file: "qwen3-8b-abliterated.gguf",
         detail: "No refusals · general purpose + reasoning",
         bytes: 5027779392,
+        template: ChatmlThink,
+        budget: [0, 384, 1536],
         family: "huihui_ai/qwen3-abliterated",
         extra: None,
     },
@@ -101,6 +160,8 @@ pub const MODELS: [Model; 10] = [
         file: "qwen2.5-coder-7b-abliterated.gguf",
         detail: "No refusals · programming and exploit analysis",
         bytes: 4683074080,
+        template: Chatml,
+        budget: [0, 0, 0],
         family: "huihui_ai/qwen2.5-coder-abliterate",
         extra: None,
     },
@@ -109,6 +170,8 @@ pub const MODELS: [Model; 10] = [
         file: "foundation-sec-8b-abliterated.gguf",
         detail: "No refusals · cybersecurity knowledge",
         bytes: 4921462112,
+        template: LlamaThink,
+        budget: [128, 512, 1536],
         family: "huihui_ai/foundation-sec-abliterated",
         extra: None,
     },
@@ -154,9 +217,18 @@ pub fn pick_file(owner: isize) -> Option<PathBuf> {
     Some(OsString::from_wide(&path[..path.iter().position(|x| *x == 0)?]).into())
 }
 
+// Where an install reads its bytes from.
+pub enum Source {
+    Registry(String),
+    Url(String),
+    File(PathBuf),
+}
+
 struct Transfer {
-    id: usize,
+    label: String,
+    bytes: u64,
     done: Arc<AtomicU64>,
+    custom: Option<CustomModel>,
     result: mpsc::Receiver<Result<(), String>>,
 }
 #[derive(Default)]
@@ -164,13 +236,17 @@ pub struct Catalog {
     pub folder: PathBuf,
     pub ready: [bool; MODELS.len()],
     pub note: String,
+    // Set once when a custom download verifies; the UI commits it to the library.
+    pub finished_custom: Option<CustomModel>,
     task: Option<Transfer>,
 }
 impl Catalog {
     pub fn refresh(&mut self) {
-        self.ready = MODELS.map(|m| {
-            fs::metadata(self.folder.join(m.file)).is_ok_and(|f| f.is_file() && f.len() == m.bytes)
-        });
+        self.ready = MODELS.map(|m| self.has(m.file, m.bytes));
+    }
+    pub fn has(&self, file: &str, bytes: u64) -> bool {
+        fs::metadata(self.folder.join(file))
+            .is_ok_and(|f| f.is_file() && (bytes == 0 || f.len() == bytes))
     }
     pub fn running(&self) -> bool {
         self.task.is_some()
@@ -179,33 +255,67 @@ impl Catalog {
         if self.running() || self.ready[id] {
             return;
         }
+        let m = MODELS[id];
+        let digest = m.digest();
+        let source = match source {
+            Some(p) => Source::File(p),
+            None => Source::Registry(format!(
+                "https://registry.ollama.ai/v2/{}/blobs/sha256:{digest}",
+                m.family
+            )),
+        };
+        self.spawn(m.name.into(), m.file.into(), m.bytes, Some(digest), source, None);
+    }
+    // Add a user-chosen GGUF from a URL or local file. No digest to verify against.
+    pub fn start_custom(&mut self, model: CustomModel, source: Source) {
+        if self.running() {
+            return;
+        }
+        let (file, bytes) = (model.file.clone(), model.bytes);
+        self.spawn(model.name.clone(), file, bytes, None, source, Some(model));
+    }
+    fn spawn(
+        &mut self,
+        label: String,
+        file: String,
+        bytes: u64,
+        digest: Option<String>,
+        source: Source,
+        custom: Option<CustomModel>,
+    ) {
         let (tx, result) = mpsc::channel();
         let folder = self.folder.clone();
         let done = Arc::new(AtomicU64::new(0));
         self.task = Some(Transfer {
-            id,
+            label,
+            bytes,
             done: done.clone(),
+            custom,
             result,
         });
         self.note.clear();
         std::thread::spawn(move || {
-            let answer = install(&folder, MODELS[id], source, &done).map_err(|e| e.to_string());
+            let answer =
+                install(&folder, &file, bytes, digest, source, &done).map_err(|e| e.to_string());
             let _ = tx.send(answer);
         });
     }
     pub fn poll(&mut self, ctx: &eframe::egui::Context) {
         if let Some(t) = &self.task {
-            let model = MODELS[t.id];
             match t.result.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
-                    self.note = format!(
-                        "Installing {model}   ·   {}%",
-                        100 * t.done.load(Ordering::Relaxed) / model.bytes
-                    );
+                    let seen = t.done.load(Ordering::Relaxed);
+                    self.note = match t.bytes {
+                        0 => format!("Installing {}   ·   {:.0} MB", t.label, seen as f64 / 1e6),
+                        total => format!("Installing {}   ·   {}%", t.label, 100 * seen / total),
+                    };
                     ctx.request_repaint_after(Duration::from_millis(160));
                     return;
                 }
-                Ok(Ok(())) => self.note = format!("{model} verified and installed."),
+                Ok(Ok(())) => {
+                    self.note = format!("{} verified and installed.", t.label);
+                    self.finished_custom = t.custom.clone();
+                }
                 Ok(Err(e)) => self.note = e,
                 Err(_) => self.note = "Installer stopped.".into(),
             }
@@ -218,76 +328,73 @@ impl Catalog {
 // application settings, headers, or user-supplied URLs enter the command.
 fn install(
     folder: &Path,
-    model: Model,
-    source: Option<PathBuf>,
+    file: &str,
+    bytes: u64,
+    digest: Option<String>,
+    source: Source,
     done: &AtomicU64,
 ) -> io::Result<()> {
-    let target = folder.join(model.file);
+    let target = folder.join(file);
     if target.try_exists()? {
         return Err(io::Error::other(
             "A file already exists at the destination. No changes made.",
         ));
     }
-    let temp = folder.join(format!("{}.{}.part", model.file, std::process::id()));
+    let temp = folder.join(format!("{file}.{}.part", std::process::id()));
     let mut out = File::create_new(&temp)?;
+    let expect = digest.as_deref();
+    let size = (bytes > 0).then_some(bytes);
     let result = (|| {
-        let digest = model.digest();
-        if let Some(path) = source {
-            let file = File::open(path)?;
-            if file.metadata()?.len() != model.bytes {
-                return Err(io::Error::other(
-                    "Wrong file size. Choose the exact catalog release.",
-                ));
+        match source {
+            Source::File(path) => {
+                let input = File::open(path)?;
+                if let Some(bytes) = size
+                    && input.metadata()?.len() != bytes
+                {
+                    return Err(io::Error::other(
+                        "Wrong file size. Choose the exact catalog release.",
+                    ));
+                }
+                copy_checked(input, &mut out, size, expect, done)?;
             }
-            copy_checked(file, &mut out, model.bytes, &digest, done)?;
-        } else {
-            let url = format!(
-                "https://registry.ollama.ai/v2/{}/blobs/sha256:{}",
-                model.family, digest
-            );
-            let mut child = Command::new(r"C:\Windows\System32\curl.exe")
-                .args([
-                    "-q",
-                    "--fail",
-                    "--silent",
-                    "--location",
-                    "--proto",
-                    "=https",
-                    "--proto-redir",
-                    "=https",
-                    "--connect-timeout",
-                    "20",
-                    "--max-time",
-                    "3600",
-                    &url,
-                ])
-                .creation_flags(0x08000000)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()?;
-            let copy = copy_checked(
-                child.stdout.take().unwrap(),
-                &mut out,
-                model.bytes,
-                &digest,
-                done,
-            );
-            if copy.is_err() {
-                let _ = child.kill();
-            }
-            let status = child.wait()?;
-            copy?;
-            if !status.success() {
-                return Err(io::Error::other(
-                    "Download failed. Try again or use a local file.",
-                ));
+            Source::Registry(url) | Source::Url(url) => {
+                let mut child = Command::new(r"C:\Windows\System32\curl.exe")
+                    .args([
+                        "-q",
+                        "--fail",
+                        "--silent",
+                        "--location",
+                        "--proto",
+                        "=https",
+                        "--proto-redir",
+                        "=https",
+                        "--connect-timeout",
+                        "20",
+                        "--max-time",
+                        "7200",
+                        &url,
+                    ])
+                    .creation_flags(0x08000000)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()?;
+                let copy = copy_checked(child.stdout.take().unwrap(), &mut out, size, expect, done);
+                if copy.is_err() {
+                    let _ = child.kill();
+                }
+                let status = child.wait()?;
+                copy?;
+                if !status.success() {
+                    return Err(io::Error::other(
+                        "Download failed. Try again or use a local file.",
+                    ));
+                }
             }
         }
         out.sync_all()?;
         drop(out);
         // Never overwrite another file if the destination appeared during transfer.
-
         use std::os::windows::ffi::OsStrExt;
         let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
         let from = wide(&temp);
@@ -305,8 +412,8 @@ fn install(
 fn copy_checked(
     mut input: impl Read,
     output: &mut impl Write,
-    size: u64,
-    expected: &str,
+    size: Option<u64>,
+    expected: Option<&str>,
     done: &AtomicU64,
 ) -> io::Result<()> {
     let mut hash = Sha256::new();
@@ -318,29 +425,46 @@ fn copy_checked(
             break;
         }
         count += n as u64;
-        if count > size {
+        if let Some(size) = size
+            && count > size
+        {
             return Err(io::Error::other("Unexpected model size."));
         }
-        hash.update(&buf[..n]);
+        if expected.is_some() {
+            hash.update(&buf[..n]);
+        }
         output.write_all(&buf[..n])?;
         done.store(count, Ordering::Relaxed);
     }
-    if count != size
-        || !hash
-            .finalize()
-            .iter()
-            .zip(expected.as_bytes().as_chunks::<2>().0)
-            .all(|(byte, hex)| {
-                std::str::from_utf8(hex)
-                    .ok()
-                    .and_then(|s| u8::from_str_radix(s, 16).ok())
-                    == Some(*byte)
-            })
-        || expected.len() != 64
+    if count == 0 {
+        return Err(io::Error::other(
+            "Nothing was downloaded. Check the URL or file.",
+        ));
+    }
+    if let Some(size) = size
+        && count != size
     {
         return Err(io::Error::other(
             "Incomplete or unverified model. Installation cancelled.",
         ));
+    }
+    if let Some(expected) = expected {
+        let ok = expected.len() == 64
+            && hash
+                .finalize()
+                .iter()
+                .zip(expected.as_bytes().as_chunks::<2>().0)
+                .all(|(byte, hex)| {
+                    std::str::from_utf8(hex)
+                        .ok()
+                        .and_then(|s| u8::from_str_radix(s, 16).ok())
+                        == Some(*byte)
+                });
+        if !ok {
+            return Err(io::Error::other(
+                "Incomplete or unverified model. Installation cancelled.",
+            ));
+        }
     }
     Ok(())
 }
@@ -353,11 +477,24 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("emancipated-download-{}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
-        let model = MODELS[5];
+        let m = MODELS[5];
         let done = AtomicU64::new(0);
-        install(&path, model, None, &done).unwrap();
-        assert_eq!(done.load(Ordering::Relaxed), model.bytes);
-        fs::remove_file(path.join(model.file)).unwrap();
+        let url = format!(
+            "https://registry.ollama.ai/v2/{}/blobs/sha256:{}",
+            m.family,
+            m.digest()
+        );
+        install(
+            &path,
+            m.file,
+            m.bytes,
+            Some(m.digest()),
+            Source::Registry(url),
+            &done,
+        )
+        .unwrap();
+        assert_eq!(done.load(Ordering::Relaxed), m.bytes);
+        fs::remove_file(path.join(m.file)).unwrap();
         fs::remove_dir(path).unwrap();
     }
     #[test]
@@ -369,20 +506,56 @@ mod tests {
         fs::create_dir_all(&path).unwrap();
         let src = path.join("test");
         let done = AtomicU64::new(0);
-        let m = Model {
-            bytes: 3,
-            extra: Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
-            ..MODELS[0]
-        };
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         fs::write(&src, b"bad").unwrap();
-        assert!(install(&path, m, Some(src.clone()), &done).is_err());
-        assert!(!path.join(m.file).exists());
+        assert!(
+            install(
+                &path,
+                "m.gguf",
+                3,
+                Some(digest.into()),
+                Source::File(src.clone()),
+                &done
+            )
+            .is_err()
+        );
+        assert!(!path.join("m.gguf").exists());
         fs::write(&src, b"abc").unwrap();
-        install(&path, m, Some(src.clone()), &done).unwrap();
-        assert_eq!(fs::read(path.join(m.file)).unwrap(), b"abc");
-        assert!(install(&path, m, Some(src.clone()), &done).is_err());
+        install(
+            &path,
+            "m.gguf",
+            3,
+            Some(digest.into()),
+            Source::File(src.clone()),
+            &done,
+        )
+        .unwrap();
+        assert_eq!(fs::read(path.join("m.gguf")).unwrap(), b"abc");
+        assert!(
+            install(
+                &path,
+                "m.gguf",
+                3,
+                Some(digest.into()),
+                Source::File(src.clone()),
+                &done
+            )
+            .is_err()
+        );
+        // A custom install accepts any bytes (no digest, unknown size).
+        install(
+            &path,
+            "custom.gguf",
+            0,
+            None,
+            Source::File(src.clone()),
+            &done,
+        )
+        .unwrap();
+        assert_eq!(fs::read(path.join("custom.gguf")).unwrap(), b"abc");
         fs::remove_file(src).unwrap();
-        fs::remove_file(path.join(m.file)).unwrap();
+        fs::remove_file(path.join("m.gguf")).unwrap();
+        fs::remove_file(path.join("custom.gguf")).unwrap();
         fs::remove_dir(path).unwrap();
     }
 }
