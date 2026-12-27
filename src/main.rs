@@ -1,7 +1,8 @@
 #![windows_subsystem = "windows"]
 use eframe::egui::{self, *};
+use emancipated::agent::Approval;
 use emancipated::catalog::{self, Catalog, CustomModel, MODELS, Source, Template};
-use emancipated::engine::{self, Event as Reply, Job, Spec, Turn};
+use emancipated::engine::{self, Event as Reply, Job, Spec, Step, Tools, Turn, cap};
 use emancipated::style::{self, *};
 use emancipated::vault::{Chat, Library, Vault};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -28,6 +29,7 @@ enum Dialog {
     Models,
     Install(usize),
     Custom,
+    Settings,
 }
 struct App {
     catalog: Catalog,
@@ -57,6 +59,12 @@ struct App {
     cm_name: String,
     cm_url: String,
     cm_template: usize,
+    // Mode for a chat that has no turns yet. Saved chats carry their own.
+    agent: bool,
+    // The user chose "always this session" for the open chat.
+    always: bool,
+    asking: bool,
+    approve: Option<mpsc::Sender<Approval>>,
 }
 impl App {
     fn new(ctx: &Context, root: PathBuf, dir: PathBuf) -> Self {
@@ -115,6 +123,10 @@ impl App {
             cm_name: String::new(),
             cm_url: String::new(),
             cm_template: 0,
+            agent: false,
+            always: false,
+            asking: false,
+            approve: None,
         }
     }
     // Palette for the active mode: orange normally, purple (iris) in incognito.
@@ -164,15 +176,7 @@ impl App {
                 template: m.template,
                 budget: m.template.budget(),
             },
-            None => {
-                let m = MODELS[i];
-                Spec {
-                    name: m.name.into(),
-                    file: m.file.into(),
-                    template: m.template,
-                    budget: m.budget,
-                }
-            }
+            None => MODELS[i].into(),
         }
     }
     // A models/ filename for a custom model that collides with nothing installed.
@@ -231,6 +235,16 @@ impl App {
             .as_ref()
             .or_else(|| self.active.and_then(|i| self.data.chats.get(i)))
     }
+    fn agent_mode(&self) -> bool {
+        self.chat().map_or(self.agent, |c| c.agent)
+    }
+    fn set_agent(&mut self, on: bool) {
+        self.agent = on;
+        if self.chat().is_some() {
+            self.chat_mut().agent = on;
+            self.save();
+        }
+    }
     fn chat_mut(&mut self) -> &mut Chat {
         if let Some(c) = &mut self.private {
             return c;
@@ -261,11 +275,18 @@ impl App {
             for t in &mut c.turns {
                 t.user.zeroize();
                 t.answer.zeroize();
+                for s in &mut t.steps {
+                    s.detail.zeroize();
+                    s.reply.zeroize();
+                    s.result.zeroize();
+                }
             }
             self.model = self.data.model.min(self.model_count() - 1);
             self.effort = self.data.effort.min(2);
         }
         self.reset_input(ctx);
+        self.agent = false;
+        self.always = false;
         self.private = private.then(Chat::default);
         self.active = index;
         self.notice.clear();
@@ -307,6 +328,7 @@ impl App {
                         .chars()
                         .take(60)
                         .collect(),
+                    agent: self.agent,
                     ..Default::default()
                 },
             };
@@ -323,7 +345,18 @@ impl App {
         self.save();
         self.stop = Default::default();
         let spec = self.spec(self.model);
-        let turns = &self.chat().unwrap().turns;
+        let chat = self.chat().unwrap();
+        let turns = &chat.turns;
+        let (approve, approvals) = mpsc::channel();
+        let tools = chat.agent.then(|| Tools {
+            auto: self.data.auto || self.always,
+            cwd: if chat.cwd.is_empty() {
+                std::env::home_dir().unwrap_or_default()
+            } else {
+                PathBuf::from(&chat.cwd)
+            },
+            approvals,
+        });
         let job = Job {
             turns: turns[turns.len().saturating_sub(25)..].to_vec(),
             memory: if self.private.is_some() {
@@ -333,11 +366,21 @@ impl App {
             },
             spec,
             stop: self.stop.clone(),
+            tools,
         };
+        self.approve = Some(approve);
         self.busy = self.tx.send(job).is_ok();
         self.status = "Starting…".into();
         if !self.busy {
             self.notice = "Worker unavailable. Restart the app.".into();
+        }
+    }
+    fn decide(&mut self, choice: Approval) {
+        self.always |= choice == Approval::Always;
+        self.asking = false;
+        self.status = "Working…".into();
+        if let Some(tx) = &self.approve {
+            let _ = tx.send(choice);
         }
     }
     fn tick(&mut self) {
@@ -352,6 +395,18 @@ impl App {
                         a.push_str(&t);
                     }
                 }
+                Ok(Reply::Step(s)) => {
+                    let t = self.chat_mut().turns.last_mut().unwrap();
+                    t.answer.clear();
+                    t.steps.push(s);
+                    self.status = "Working…".into();
+                }
+                Ok(Reply::Ask) => self.asking = true,
+                Ok(Reply::Result(r)) => {
+                    let t = self.chat_mut().turns.last_mut().unwrap();
+                    t.steps.last_mut().unwrap().result = r;
+                }
+                Ok(Reply::Cwd(dir)) => self.chat_mut().cwd = dir.to_string_lossy().into(),
                 Ok(Reply::End {
                     speed,
                     limited,
@@ -379,6 +434,7 @@ impl App {
                 }
             }
         }
+        self.asking &= self.busy;
     }
 
     fn sidebar(&mut self, ui: &mut Ui, r: Rect) {
@@ -443,6 +499,10 @@ impl App {
                 }
                 .into(),
             ),
+            (
+                "SETTINGS",
+                if self.data.auto { "AUTO" } else { "CONFIRM" }.into(),
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -484,6 +544,7 @@ impl App {
                 match i {
                     0 => self.switch(&ctx, private, None),
                     1 => self.dialog = Some(Dialog::Models),
+                    3 => self.dialog = Some(Dialog::Settings),
                     _ => {
                         self.edit = self.data.memory.clone();
                         self.dialog = Some(Dialog::Memory);
@@ -491,7 +552,7 @@ impl App {
                 }
             }
         }
-        p.hline(r.x_range(), y + 189., edge);
+        p.hline(r.x_range(), y + 232., edge);
         let bottom = r.bottom() - 94.;
         p.hline(r.x_range(), bottom, edge);
         let dot = pos2(x + 22., bottom + 25.);
@@ -540,13 +601,13 @@ impl App {
                 }
             }
         }
-        let label = pos2(x + 18., y + 218.);
+        let label = pos2(x + 18., y + 261.);
         if private {
             p.text(label, Align2::LEFT_CENTER, "INCOGNITO", mono(12.), c.accent);
             let mut pane = box_ui(
                 ui,
                 "temporary",
-                rect(x + 18., y + 243., w - 36., bottom - y - 245.),
+                rect(x + 18., y + 286., w - 36., bottom - y - 288.),
             );
             pane.label(text(
                 "History, memory and clipboard copying are off.",
@@ -564,7 +625,7 @@ impl App {
             mono(12.),
             c.dim,
         );
-        let search = rect(x + 18., y + 239., w - 36., 35.);
+        let search = rect(x + 18., y + 282., w - 36., 35.);
         p.rect_filled(search, 0, c.card);
         let sc = search.left_center() + vec2(15., -1.);
         p.circle_stroke(sc, 5., Stroke::new(1.3_f32, c.dim));
@@ -595,7 +656,7 @@ impl App {
                 self.filter.clear();
             }
         }
-        let mut area = box_ui(ui, "history", rect(x, y + 286., w, bottom - y - 290.));
+        let mut area = box_ui(ui, "history", rect(x, y + 329., w, bottom - y - 333.));
         let q = self.filter.to_lowercase();
         let mut choose = None;
         ScrollArea::vertical().show(&mut area, |ui| {
@@ -636,7 +697,7 @@ impl App {
             }
             if !found {
                 ui.painter().text(
-                    pos2(x + 18., y + 300.),
+                    pos2(x + 18., y + 343.),
                     Align2::LEFT_CENTER,
                     if q.is_empty() {
                         "No saved chats yet."
@@ -683,7 +744,7 @@ impl App {
         let mut x = r.left();
         let y = r.top();
         // Model selector grows to fit the name so long titles never clip.
-        let name = MODELS[self.model].name.to_uppercase();
+        let name = self.model_name(self.model).to_uppercase();
         let text_w = ui
             .painter()
             .layout_no_wrap(name.clone(), mono(12.5), c.ink)
@@ -744,6 +805,12 @@ impl App {
         let p = ui.painter().clone();
         let id = Id::new("draft");
         let focused = ctx.memory(|m| m.has_focus(id));
+        let agent = self.agent_mode();
+        let hint = if agent {
+            "Give the agent a task…"
+        } else {
+            "Ask anything…"
+        };
         let enter = self.dialog.is_none()
             && focused
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
@@ -784,7 +851,7 @@ impl App {
                         .desired_rows(2)
                         .char_limit(24000)
                         .font(FontId::proportional(16.))
-                        .hint_text(text("Ask anything…", 16., c.dim))
+                        .hint_text(text(hint, 16., c.dim))
                         .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
                 );
                 if self.focus {
@@ -793,14 +860,17 @@ impl App {
                 }
             });
         let y = r.bottom() - 27.;
-        p.text(
-            pos2(r.left() + 16., y),
-            Align2::LEFT_CENTER,
-            "EFFORT",
-            mono(12.),
-            c.dim,
-        );
-        let line = rect(r.left() + 74., y - 14., 111., 28.);
+        let wide = r.width() > 646.;
+        if wide {
+            p.text(
+                pos2(r.left() + 16., y),
+                Align2::LEFT_CENTER,
+                "EFFORT",
+                mono(12.),
+                c.dim,
+            );
+        }
+        let line = rect(r.left() + if wide { 74. } else { 16. }, y - 14., 111., 28.);
         let resp = ui
             .interact(line, ui.id().with("effort"), Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -837,8 +907,33 @@ impl App {
             mono(12.5),
             accent,
         );
+        // CHAT | AGENT, saved per chat.
+        let mut x = line.right() + 84.;
+        for (label, on, w) in [("CHAT", false, 52.), ("AGENT", true, 58.)] {
+            let seg = rect(x, y - 15., w, 30.);
+            let resp = mouse(ui, ("mode", on), seg).on_hover_text(if on {
+                "Agent: can use files, commands and the web on this PC"
+            } else {
+                "Chat: text only, no tools, no network"
+            });
+            if on == agent {
+                p.rect_filled(seg, 0, c.pick);
+            }
+            outline(&p, seg, if resp.hovered() { accent } else { c.edge });
+            p.text(
+                seg.center(),
+                Align2::CENTER_CENTER,
+                label,
+                mono(12.),
+                if on == agent { Color32::BLACK } else { c.dim },
+            );
+            if resp.clicked() && !self.busy {
+                self.set_agent(on);
+            }
+            x += w - 1.;
+        }
         let button = rect(r.right() - 96., r.bottom() - 46., 88., 38.);
-        if r.width() > 646. {
+        if r.width() > 760. {
             p.text(
                 button.left_center() - vec2(16., 0.),
                 Align2::RIGHT_CENTER,
@@ -886,6 +981,7 @@ impl App {
         let c = self.pal();
         let mut pane = box_ui(ui, "conversation", r);
         let mut retry = false;
+        let mut choice = None;
         let chat = self.chat().unwrap();
         let mut seen = 0;
         ScrollArea::vertical()
@@ -941,8 +1037,15 @@ impl App {
                                 ui.label(text(format!("{:.0} tok/s", t.speed), 13., c.dim));
                             }
                         });
-                        if !t.answer.is_empty() {
-                            message(ui, &t.answer, c);
+                        for (k, s) in t.steps.iter().enumerate() {
+                            let current = last && self.busy && k + 1 == t.steps.len();
+                            ui.push_id(k, |ui| {
+                                step(ui, s, current, current && self.asking, &mut choice, c)
+                            });
+                        }
+                        let answer = before_call(&t.answer);
+                        if !answer.is_empty() {
+                            message(ui, answer, c);
                         }
                         if t.trimmed {
                             ui.label(text(
@@ -978,6 +1081,9 @@ impl App {
                     });
                 }
             });
+        if let Some(choice) = choice {
+            self.decide(choice);
+        }
         if retry && seen > 0 {
             self.submit(ui.ctx(), true);
         }
@@ -1105,6 +1211,24 @@ impl App {
                 "Answers are generated on this PC. Check important details.",
                 c.dim,
             )
+        };
+        let mode;
+        let (footer, color) = if self.agent_mode() && self.notice.is_empty() && !self.unsaved {
+            let place = self.chat().map_or("", |a| a.cwd.as_str());
+            let place = if place.is_empty() {
+                "your home folder"
+            } else {
+                place
+            };
+            if self.data.auto || self.always {
+                mode = format!("Autonomous: the agent acts without asking. Working in {place}");
+                (mode.as_str(), c.warn)
+            } else {
+                mode = format!("The agent asks before each action. Working in {place}");
+                (mode.as_str(), c.dim)
+            }
+        } else {
+            (footer, color)
         };
         let mut msg = box_ui(
             ui,
@@ -1252,7 +1376,7 @@ impl App {
         let c = self.pal();
         let popup=Modal::new(Id::new("dialog")).frame(Frame::new().fill(c.card).stroke(Stroke::new(1.0_f32,c.ink)).inner_margin(22)).show(ctx,|ui|{
             ui.set_width(475.);
-            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::About=>("On this device","DONE"),Dialog::Models=>("Local models","DONE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD")};
+            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::About=>("On this device","DONE"),Dialog::Models=>("Local models","DONE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE")};
             ui.label(RichText::new(name).font(title(22.)));
             ui.add_space(4.);
             match d {
@@ -1289,11 +1413,17 @@ impl App {
                     });
                     ui.label(text("DOWNLOAD fetches the URL over HTTPS. Local file copies a GGUF already on this PC.",13.,c.dim));
                 }
+                Dialog::Settings=>{
+                    ui.label(text("AGENT ACTIONS",12.,c.accent).font(mono(12.)));
+                    if option(ui,!self.data.auto,"Confirm each action","Commands, file writes, web searches and page fetches wait for your approval. Recommended.",c){self.data.auto=false;self.always=false;self.save();}
+                    if option(ui,self.data.auto,"Autonomous","The agent acts without asking. A local model can delete or overwrite files by mistake, and a web page it reads could mislead it. There is no undo.",c){self.data.auto=true;self.save();}
+                    ui.label(text("Applies to every chat in Agent mode, starting with the next message. Chat mode never uses tools.",13.,c.dim));
+                }
                 Dialog::Rename=>{ui.add(TextEdit::singleline(&mut self.edit).desired_width(f32::INFINITY).char_limit(90));}
                 Dialog::Delete=>{ui.label("This removes the conversation from your encrypted library. This action cannot be undone.");}
                 Dialog::About=>{
                     ui.label(text("LOCAL INFERENCE",12.,c.accent).font(mono(12.)));
-                    ui.label("Models run in this process with no server, remote inference, telemetry or tool execution. Only an explicit model download uses the network.");
+                    ui.label("Models run in this process with no server, remote inference or telemetry. The network is used only for downloads you start and for what the agent does in Agent mode: web searches, page fetches and any command that goes online.");
                     ui.label(text("PRIVACY",12.,c.accent).font(mono(12.)));
                     ui.label("Regular chats and memory are encrypted for your Windows account in %LOCALAPPDATA%\\Emancipated.");
                     ui.label(text("Other programs running as you may access saved data. Incognito skips the library. Windows paging, screen capture and crash dumps are outside the app’s control.",14.,c.dim));
@@ -1312,7 +1442,7 @@ impl App {
                         Dialog::Delete=>{self.data.chats.remove(self.active.unwrap());self.switch(ctx,false,None);self.save();}
                         Dialog::Install(i)=>{self.catalog.start(i,None);self.dialog=Some(Dialog::Models);return;}
                         Dialog::Custom=>{let url=self.cm_url.trim().to_string();if !url.is_empty(){self.add_custom(Source::Url(url),0);}return;}
-                        Dialog::About|Dialog::Models=>()
+                        Dialog::About|Dialog::Models|Dialog::Settings=>()
                     }
                     self.dialog=None;
                 }
@@ -1323,7 +1453,7 @@ impl App {
                     let bytes=std::fs::metadata(&path).map(|m|m.len()).unwrap_or(0);
                     self.add_custom(Source::File(path),bytes);
                 }
-                if !matches!(d,Dialog::About|Dialog::Models)&&ui.button("CANCEL").clicked(){self.dialog=None;}
+                if !matches!(d,Dialog::About|Dialog::Models|Dialog::Settings)&&ui.button("CANCEL").clicked(){self.dialog=None;}
             });
         });
         if popup.should_close() {
@@ -1334,6 +1464,85 @@ impl App {
             self.focus = true;
         }
     }
+}
+
+// What the model said before its tool call. The call itself is shown as a card.
+fn before_call(s: &str) -> &str {
+    s.split("<tool_call>").next().unwrap_or("").trim()
+}
+// One agent action: what it wants to do, the approval buttons, and the result.
+fn step(
+    ui: &mut Ui,
+    s: &Step,
+    current: bool,
+    asking: bool,
+    choice: &mut Option<Approval>,
+    c: Palette,
+) {
+    if s.reply.contains("<tool_call>") && !before_call(&s.reply).is_empty() {
+        message(ui, before_call(&s.reply), c);
+    }
+    let edge = if asking { c.accent } else { c.edge };
+    Frame::new()
+        .inner_margin(12)
+        .fill(c.card)
+        .stroke(Stroke::new(1.0_f32, edge))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(text(s.tool.to_uppercase(), 12.5, c.accent).font(mono(12.5)));
+                let state = if asking {
+                    "NEEDS YOUR APPROVAL"
+                } else if current && s.result.is_empty() {
+                    "RUNNING"
+                } else {
+                    ""
+                };
+                ui.label(text(state, 12., c.dim).font(mono(12.)));
+            });
+            let block = |ui: &mut Ui, id: &str, body: &str, color| {
+                ScrollArea::vertical()
+                    .id_salt(id)
+                    .max_height(180.)
+                    .show(ui, |ui| {
+                        ui.add(
+                            Label::new(RichText::new(body).font(mono(13.)).color(color))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    });
+            };
+            block(ui, "detail", &s.detail, c.ink);
+            if asking {
+                ui.horizontal(|ui| {
+                    for (label, value) in [
+                        ("APPROVE", Approval::Yes),
+                        ("DENY", Approval::No),
+                        ("ALWAYS THIS SESSION", Approval::Always),
+                    ] {
+                        if ui.button(label).clicked() {
+                            *choice = Some(value);
+                        }
+                    }
+                });
+                ui.label(text(
+                    "Always approves every later action until you switch chats or close the app.",
+                    12.5,
+                    c.dim,
+                ));
+            }
+            if !s.result.is_empty() {
+                let preview = s.result.lines().take(4).collect::<Vec<_>>().join("\n");
+                let preview = cap(preview, 400);
+                ui.label(RichText::new(&preview).font(mono(12.5)).color(c.dim));
+                if preview.len() < s.result.trim_end().len() {
+                    CollapsingHeader::new(text("Full result", 13., c.dim))
+                        .id_salt("full")
+                        .show(ui, |ui| block(ui, "result", &s.result, c.dim));
+                }
+            }
+        });
+    ui.add_space(6.);
 }
 
 impl eframe::App for App {
@@ -1428,8 +1637,8 @@ fn main() -> eframe::Result {
         .join("Emancipated");
     let icon = IconData {
         rgba: include_bytes!(concat!(env!("OUT_DIR"), "/icon.rgba")).to_vec(),
-        width: 64,
-        height: 64,
+        width: 256,
+        height: 256,
     };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
@@ -1450,6 +1659,68 @@ mod privacy {
     use super::*;
     use std::fs;
 
+    #[test]
+    fn agent_asks_and_remembers_for_the_session() {
+        let dir = std::env::temp_dir().join(format!("emancipated-agent-{}", std::process::id()));
+        let ctx = Context::default();
+        let (tx, requests) = mpsc::channel();
+        let (responses, rx) = mpsc::channel();
+        let mut app = App::with_channels(dir.clone(), tx, rx);
+        let send = |app: &mut App, text: &str| {
+            app.input = text.into();
+            app.submit(&ctx, false);
+            requests.recv().unwrap()
+        };
+        assert!(send(&mut app, "plain").tools.is_none(), "chat has no tools");
+        let end = || Reply::End {
+            speed: 1.,
+            limited: false,
+            trimmed: false,
+        };
+        responses.send(end()).unwrap();
+        app.tick();
+        app.set_agent(true);
+        let tools = send(&mut app, "do it").tools.unwrap();
+        assert!(!tools.auto, "confirm is the default");
+        for e in [
+            Reply::Text("<tool_call>…".into()),
+            Reply::Step(Step {
+                tool: "run".into(),
+                ..Default::default()
+            }),
+            Reply::Ask,
+        ] {
+            responses.send(e).unwrap();
+        }
+        app.tick();
+        assert!(app.asking);
+        app.decide(Approval::Always);
+        assert_eq!(tools.approvals.recv().unwrap(), Approval::Always);
+        for e in [
+            Reply::Result("ok".into()),
+            Reply::Text("done".into()),
+            Reply::Cwd(dir.clone()),
+            end(),
+        ] {
+            responses.send(e).unwrap();
+        }
+        app.tick();
+        let t = app.chat().unwrap().turns.last().unwrap();
+        assert_eq!(
+            (t.steps[0].result.as_str(), t.answer.as_str()),
+            ("ok", "done")
+        );
+        let tools = send(&mut app, "again").tools.unwrap();
+        assert!(tools.auto && tools.cwd == dir);
+        responses.send(end()).unwrap();
+        app.tick();
+        app.switch(&ctx, false, Some(0));
+        assert!(app.agent_mode(), "mode is saved with the chat");
+        let tools = send(&mut app, "later").tools.unwrap();
+        assert!(!tools.auto, "always ends when the chat is reopened");
+        drop(app);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn incognito_isolated_between_regular_chats() {
         let dir = std::env::temp_dir().join(format!("emancipated-private-{}", std::process::id()));

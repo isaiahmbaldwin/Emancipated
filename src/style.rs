@@ -205,6 +205,24 @@ pub fn control(ui: &Ui, id: &str, r: Rect, label: &str, c: Palette) -> Response 
     );
     a
 }
+// A full-width choice with a title and an explanation.
+pub fn option(ui: &mut Ui, on: bool, name: &str, detail: &str, c: Palette) -> bool {
+    let out = Frame::new()
+        .inner_margin(Margin::symmetric(12, 10))
+        .fill(if on { c.soft } else { c.card })
+        .stroke(Stroke::new(1.0_f32, if on { c.accent } else { c.edge }))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 3.;
+            let color = if on { c.accent } else { c.ink };
+            ui.add(Label::new(RichText::new(name).font(title(15.)).color(color)).selectable(false));
+            ui.add(Label::new(text(detail, 13., c.dim)).selectable(false));
+        });
+    out.response
+        .interact(Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .clicked()
+}
 pub fn box_ui(ui: &mut Ui, id: &str, rect: Rect) -> Ui {
     ui.new_child(
         UiBuilder::new()

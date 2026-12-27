@@ -40,7 +40,13 @@ foreach ($asset in $assets) {
 }
 Copy-Item -LiteralPath 'fonts/inter-OFL.txt','fonts/archivo-OFL.txt' -Destination $dest -Force
 Copy-Item -LiteralPath 'target\release\emancipated.exe' -Destination $exe -Force
-Copy-Item -LiteralPath 'target\release\emancipated-cli.exe' -Destination (Join-Path $dest 'emancipated-cli.exe') -Force
+$cli=Join-Path $dest 'emancipated-cli.exe'
+try { Copy-Item -LiteralPath 'target\release\emancipated-cli.exe' -Destination $cli -Force }
+catch {
+    # Windows can rename a running program. Its session continues from the old file.
+    Move-Item -LiteralPath $cli -Destination (Join-Path $dest "emancipated-cli-old-$(Get-Date -Format yyyyMMddHHmmss).exe")
+    Copy-Item -LiteralPath 'target\release\emancipated-cli.exe' -Destination $cli
+}
 $shell=New-Object -ComObject WScript.Shell
 foreach ($folder in 'DesktopDirectory','Programs') {
     $path=Join-Path ([Environment]::GetFolderPath($folder)) 'Emancipated.lnk'
@@ -52,4 +58,6 @@ foreach ($folder in 'DesktopDirectory','Programs') {
     $link.Save()
     Write-Output $path
 }
+# Ask Explorer to reload changed icons.
+ie4uinit.exe -show
 Write-Output "Installed $exe"

@@ -20,11 +20,19 @@ pub struct Library {
     pub effort: usize,
     #[serde(default)]
     pub custom: Vec<CustomModel>,
+    // Agent mode runs every action without asking. Off means confirm each one.
+    #[serde(default)]
+    pub auto: bool,
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Chat {
     pub title: String,
     pub turns: Vec<Turn>,
+    #[serde(default)]
+    pub agent: bool,
+    // The agent's working directory. Empty means the user's home folder.
+    #[serde(default)]
+    pub cwd: String,
 }
 pub struct Vault {
     dir: PathBuf,
@@ -122,6 +130,7 @@ mod tests {
                 user: "secret prompt".into(),
                 ..Default::default()
             }],
+            ..Default::default()
         });
         v.save(&l).unwrap();
         drop(v);

@@ -21,6 +21,14 @@ The effort slider also sets answer limits of 1,024, 2,048 or 3,072 tokens. These
 
 Only one model is loaded at a time. It stays warm for three minutes after a request. The engine tries CUDA, partial offload and then CPU. Context is 8,192 tokens shared between instructions, memory, recent turns and the new response. Up to 24 turns are included. The app marks replies when older turns were omitted. Switching models within a chat includes recent conversation text.
 
+## Agent mode
+
+Each chat has a **Chat / Agent** switch under the message box. Chat mode is text only. In Agent mode the model can use tools on this PC: `run` (a Windows command), `read`, `write`, `list`, `cd`, `search` and `web`. Every step appears in the conversation with its result. The mode and working folder are saved with the chat. It starts in your home folder. Ask the agent to change folders if you want another one.
+
+By default the agent asks before each command, file write, web search and page fetch, and before opening network (`\\server`) paths. The card shows the full command or file content. Choose **Approve**, **Deny** or **Always this session**, which lasts until you switch chats or close the app. **Settings** has an **Autonomous** option that never asks. A local model can delete or overwrite files by mistake, and a page it reads could mislead it, so keep confirmation on for anything you cannot undo.
+
+`search` sends the query to DuckDuckGo's instant-answer API and, if that has nothing, to Wikipedia. `web` fetches an HTTPS page and keeps its text. Inference stays on this PC. Commands the agent runs can also go online by themselves. One request can take up to 16 steps, and older tool output is dropped to fit the 8,192-token context.
+
 ## Uncensored models
 
 The three Uncensored models are community abliterated builds published by huihui_ai. Their weights were edited to suppress refusals, for security research on systems you own or are authorized to test. The app adds no content filter to any model. Abliteration greatly reduces refusals but does not guarantee none, and it can lower accuracy. These builds have no safety tuning to fall back on, so check their output before running it.
@@ -43,7 +51,7 @@ The build also produces `emancipated-cli.exe` next to the app in `%LOCALAPPDATA%
 & "$env:LOCALAPPDATA\Programs\Emancipated\emancipated-cli.exe"
 ```
 
-It loads an installed uncensored model by default (Qwen3 8B Uncensored, then the uncensored coder, then Foundation-Sec), or pass `--model <name>`. Tools available to the model: `run` (Windows shell command, in the current working directory), `read`, `write`, `list` (files), `cd` (change the working directory), `search` (web search via DuckDuckGo's instant-answer API) and `web` (fetch a URL over HTTPS). `search` and `web` are the agent's internet access, and everything runs locally — only these two tools reach the network. The model calls one tool at a time, reads the result, and keeps going until the task is done. Relative file paths resolve against the working directory, which starts at the folder you launch it in.
+It loads an installed uncensored model by default (Qwen3 8B Uncensored, then the uncensored coder, then Foundation-Sec), or pass `--model <name>`. Tools available to the model: `run` (Windows shell command, in the current working directory), `read`, `write`, `list` (files), `cd` (change the working directory), `search` (DuckDuckGo's instant-answer API, then Wikipedia) and `web` (fetch a URL over HTTPS). It shares its tools and approval rules with Agent mode in the app. `search` and `web` are the built-in internet access. Commands started with `run` can reach the network too. The model calls one tool at a time, reads the result, and keeps going until the task is done. Relative file paths resolve against the working directory, which starts at the folder you launch it in.
 
 By default the agent asks before each command, file write, search or web fetch: answer `y`, `n`, or `a` (always, for this session). Start it with `--yolo` to run every tool without asking, or toggle in-session with `/auto on` and `/auto off`. Other commands: `/model <name>`, `/models`, `/reset`, `/exit`. A one-shot run is `--prompt "…"`.
 
@@ -53,8 +61,8 @@ The models are abliterated and the CLI adds no content filter, so it will attemp
 
 - Normal chats, titles, preferences and optional memory are serialized locally. [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) protects the library for the current Windows account. Files live under `%LOCALAPPDATA%\Emancipated`. The temporary file is encrypted before it is written. The app saves on submission and completion. Unexpected termination during streaming may lose a partial answer.
 - **Memory** is a user-edited note, up to 1,200 characters. It accompanies every regular request. Clearing it does not remove earlier chats. The app never automatically extracts memories.
-- **Incognito** uses a separate in-memory conversation and ignores saved notes and chats. Copy and Cut are disabled in this mode. Starting a new chat, exiting the mode or closing the app discards that session. The app requests [Windows capture exclusion](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity) in this mode. There is no guarantee against other screen capture tools, page files, crash dumps, keyloggers, administrators or software running as you. A second instance or an unreadable vault causes a temporary-only session.
-- The interface renders text without fetching remote content or executing model output. No model tools, telemetry, automatic updates or online inference are implemented. Normal-mode clipboard copies can be retained or synced by Windows. Review Windows settings and backup policies as appropriate. File deletion is not secure erasure.
+- **Incognito** uses a separate in-memory conversation and ignores saved notes and chats. Copy and Cut are disabled in this mode. Starting a new chat, exiting the mode or closing the app discards that session. The app requests [Windows capture exclusion](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity) in this mode. There is no guarantee against other screen capture tools, page files, crash dumps, keyloggers, administrators or software running as you. Agent actions in incognito are not logged by the app, but the files they write, the commands they run and the sites they contact are outside its control. A second instance or an unreadable vault causes a temporary-only session.
+- The interface renders text without fetching remote content. There is no telemetry, automatic updates or online inference. Model output is acted on only in Agent mode. Normal-mode clipboard copies can be retained or synced by Windows. Review Windows settings and backup policies as appropriate. File deletion is not secure erasure.
 - Model files, executable dependencies, build outputs and local data are excluded from Git. The setup scripts contact public distribution services for downloads. No chat data is needed for setup. Treat the install folder and source of native libraries and weights as trusted. Do not replace them with unverified files.
 
 ## Build and install
@@ -80,6 +88,16 @@ cargo test --release --locked --offline smoke -- --ignored --nocapture
 ```
 
 The smoke test loads the eight bundled models and requires CUDA. The separate ignored download_and_verify test fetches a temporary 0.99 GB file and removes it after verification. Close the installed app before reinstalling. If the original release is still running, the installer updates shortcuts to the versioned executable while leaving the existing session intact. To uninstall, close the app and remove the install folder and its shortcuts. The separate local data folder contains your history. Preserve it if you want to keep the chats.
+
+### Taskbar icon
+
+The executable carries the orange tile at 16 to 256 pixels. If the taskbar still shows an older icon, unpin Emancipated, start it from the Start menu and pin it again. If that is not enough, Windows is showing a cached icon. Rebuild the cache with these commands, which close and reopen the taskbar and File Explorer windows:
+
+```powershell
+Stop-Process -Name explorer -Force
+Remove-Item "$env:LOCALAPPDATA\Microsoft\Windows\Explorer\iconcache*" -Force
+if (!(Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
+```
 
 ## Upstream components
 
