@@ -1,4 +1,4 @@
-//! What Freedom has learned about the user and how to do things. It is kept in
+//! What Freebird has learned about the user and how to do things. It is kept in
 //! the user's encrypted library and gets better with every finished task.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

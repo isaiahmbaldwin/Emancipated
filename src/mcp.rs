@@ -5,7 +5,7 @@ use crate::{
     catalog::{MODELS, Model},
     desktop,
     engine::{Engine, Event, Msg, Role, Step},
-    freedom::{self, Brain, CLOUD, Hands, Run},
+    freebird::{self, Brain, CLOUD, Hands, Run},
 };
 use serde_json::{Value, json};
 use std::{
@@ -36,7 +36,7 @@ fn tools() -> Value {
     json!([
         tool(
             "models",
-            "List the local models installed in Emancipated and what can run a freedom task.",
+            "List the local models installed in Emancipated and what can run a freebird task.",
             json!({}),
             json!([]),
             true
@@ -59,15 +59,15 @@ fn tools() -> Value {
             "act",
             &format!(
                 "Operate this PC. Actions run in order and stop at the first failure. The user is asked in a dialog before risky ones. Positions are pixels in the last picture from the screen tool, and ids come from its list. Each action is one of:\n{}",
-                freedom::actions()
+                freebird::actions()
             ),
             json!({"actions":{"type":"array","items":{"type":"object","properties":{"do":text("Which action")},"required":["do"]}}}),
             json!(["actions"]),
             false
         ),
         tool(
-            "freedom",
-            "Hand over a whole task on this PC in plain words. Emancipated's Freedom agent sees the screen and works the apps until it is done, then reports. The user can stop it with Escape twice.",
+            "freebird",
+            "Hand over a whole task on this PC in plain words. Emancipated's Freebird agent sees the screen and works the apps until it is done, then reports. The user can stop it with Escape twice.",
             json!({"task":text("What to do, with every detail it needs"),"brain":text("A name from the models tool. The default is Claude Haiku on the user's Claude plan if available, otherwise a local model")}),
             json!(["task"]),
             false
@@ -102,11 +102,11 @@ impl Server {
         let words = |t: String| Ok(vec![json!({"type":"text","text":t})]);
         match name {
             "models" => {
-                let mut out = String::from("Local models, for ask or freedom:\n");
+                let mut out = String::from("Local models, for ask or freebird:\n");
                 for m in self.installed() {
                     out.push_str(&format!("- {}: {}\n", m.name, m.detail));
                 }
-                out.push_str("Cloud brains, for freedom only:\n");
+                out.push_str("Cloud brains, for freebird only:\n");
                 for c in &CLOUD {
                     out.push_str(&format!("- {}: {}\n", c.name, c.detail));
                 }
@@ -166,7 +166,7 @@ impl Server {
                 desktop::settle(Duration::from_millis(900));
                 words(out)
             }
-            "freedom" => {
+            "freebird" => {
                 if s("task").is_empty() {
                     return Err("task is required".into());
                 }
@@ -175,11 +175,11 @@ impl Server {
                     "" => CLOUD
                         .iter()
                         .take(1)
-                        .find(|_| freedom::claude_exe().is_some()),
+                        .find(|_| freebird::claude_exe().is_some()),
                     w => CLOUD.iter().find(|c| c.name.to_lowercase().contains(w)),
                 };
                 let mut brain = match cloud {
-                    Some(c) => Brain::freedom(c)?,
+                    Some(c) => Brain::freebird(c)?,
                     None => {
                         // Not one that always thinks first: too slow for this.
                         let model = match want.as_str() {
@@ -187,7 +187,7 @@ impl Server {
                             w => Some(self.model(w)?),
                         }
                         .ok_or("No suitable model is installed.")?;
-                        Brain::local(freedom::on_engine(self.engine()?, model.into()))
+                        Brain::local(freebird::on_engine(self.engine()?, model.into()))
                     }
                 };
                 let log = std::cell::RefCell::new(String::new());
@@ -199,7 +199,7 @@ impl Server {
                         _ => {}
                     }
                 };
-                let result = freedom::work(
+                let result = freebird::work(
                     &mut brain,
                     s("task"),
                     &mut self.hands,
@@ -319,7 +319,7 @@ mod tests {
             ("nope", json!({})),
             ("ask", json!({"prompt":"hi"})),
             ("act", json!({"actions":"x"})),
-            ("freedom", json!({})),
+            ("freebird", json!({})),
         ] {
             let r = ask("tools/call", json!({"name":name,"arguments":args}));
             assert_eq!(r["result"]["isError"], true, "{name}");

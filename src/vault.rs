@@ -30,13 +30,13 @@ pub struct Library {
     // Index into voice::VOICES.
     #[serde(default)]
     pub voice: usize,
-    // What runs Freedom mode: a place in freedom::CLOUD, or LOCAL plus a model.
+    // What runs Freebird: a place in freebird::CLOUD, or LOCAL plus a model.
     #[serde(default)]
     pub brain: usize,
-    // What Freedom has picked up from the user's tasks.
+    // What Freebird has picked up from the user's tasks.
     #[serde(default)]
     pub learned: Learned,
-    // Freedom starts with the microphone on.
+    // Freebird starts with the microphone on.
     #[serde(default)]
     pub free_mic: bool,
 }

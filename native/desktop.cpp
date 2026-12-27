@@ -1,4 +1,4 @@
-// Seeing and operating the Windows desktop for Freedom mode: screenshots, the
+// Seeing and operating the Windows desktop for Freebird: screenshots, the
 // accessibility tree, mouse and keyboard input, and a click-through marker.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -144,7 +144,7 @@ void render(HWND h) {
                     g.FillRectangle(&ink, p.all.X, p.all.Y, 5 * z, p.all.Height);
                     float y = p.all.Y + 14 * z;
                     if (s.kind == 4) {
-                        g.DrawString(L"FREEDOM ASKS", -1, &head, PointF(p.all.X + 21 * z, y), &ink);
+                        g.DrawString(L"FREEBIRD ASKS", -1, &head, PointF(p.all.X + 21 * z, y), &ink);
                         y += 23 * z;
                     }
                     g.DrawString(s.text.c_str(), -1, &body, RectF(p.all.X + 20 * z, y, p.text.Width + 4, p.text.Height + 4), nullptr, &white);

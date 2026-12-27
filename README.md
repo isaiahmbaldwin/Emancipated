@@ -25,7 +25,7 @@ If setup is interrupted, run it again and it continues. It installs for your Win
 
 - **On this PC.** Each model is a GGUF file in the `models` folder of the install. Open **Settings**, then **Manage models** to install one, install all, add any other GGUF from a file or link, or right-click one to remove it.
 - **Claude and ChatGPT.** They appear in the same menu if [Claude Code](https://claude.com/claude-code) or the ChatGPT app is installed and signed in on this PC. Emancipated starts that official program, which uses your own plan and limits. It never reads your sign-in. This is for personal use of your own plan. Each company's terms apply.
-- **They are kept apart.** Local models run inside the app and contact nobody. A Claude or ChatGPT model gets only what you send to it, its own earlier answers in that chat, and tool results in Agent mode. It never gets your Memory note, Incognito chats, exchanges with local models, or what Freedom learned with a local model.
+- **They are kept apart.** Local models run inside the app and contact nobody. A Claude or ChatGPT model gets only what you send to it, its own earlier answers in that chat, and tool results in Agent mode. It never gets your Memory note, Incognito chats, exchanges with local models, or what Freebird learned with a local model.
 
 ## Use
 
@@ -54,11 +54,11 @@ By default the agent asks before each command, file write, web search and page f
 
 `search` sends the query to DuckDuckGo's instant-answer API and, if that has nothing, to Wikipedia. `web` fetches an HTTPS page and keeps its text. Inference stays on this PC. Commands the agent runs can also go online by themselves. One request can take up to 16 steps, and older tool output is dropped to fit the 8,192-token context.
 
-## Freedom mode
+## Freebird
 
-**Freedom** in the sidebar, or **Ctrl + Shift + Space** while the app is running, turns the window into a small bar above your other apps. Type or say a task and it works in your real apps: it looks at the screen, uses the mouse and keyboard, opens apps and sites, reads and writes files, and runs commands. Actions start as soon as the model has written each one. Keep talking while it works, and what you add is done next. It never speaks. It shows, tells and asks with arrows, circles and notes drawn on the screen.
+**Freebird** in the sidebar, or **Ctrl + Shift + Space** while the app is running, turns the window into a small bar above your other apps. Type or say a task and it works in your real apps: it looks at the screen, uses the mouse and keyboard, opens apps and sites, reads and writes files, and runs commands. Actions start as soon as the model has written each one. Keep talking while it works, and what you add is done next. It never speaks. It shows, tells and asks with arrows, circles and notes drawn on the screen.
 
-It learns. What worked and what you prefer is saved in your encrypted library, so repeated tasks go faster, and simple ones such as opening an app run without a model at all. The Freedom window lists what it learned and can forget it.
+It learns. What worked and what you prefer is saved in your encrypted library, so repeated tasks go faster, and simple ones such as opening an app run without a model at all. The Freebird window lists what it learned and can forget it.
 
 | What runs it | Sees | Where data goes |
 | --- | --- | --- |
@@ -70,12 +70,12 @@ The cloud choices start the official Claude Code or Codex program already instal
 
 - **Approval** is needed before commands, file writes, web tools, sending, buying, deleting, installing, or closing a window you did not ask to close. Button names and the model's own judgment decide what counts, so a risky click can be missed. **Autonomous** in Settings removes every question.
 - **You come first.** Moving the mouse or typing pauses it. Esc twice within a second, STOP, or saying "stop" ends the task. Input hooks run only during a task and note the time of your input and the Esc key, never what you type.
-- The conversation is gone when you leave. Only what it learned is kept. Freedom is off in Incognito.
+- The conversation is gone when you leave. Only what it learned is kept. Freebird is off in Incognito.
 - It cannot control programs running as administrator or the Windows permission screen, and it sees a picture per step, not live video.
 
 ## Use it from other AI tools
 
-`emancipated-cli.exe mcp` is an [MCP](https://modelcontextprotocol.io) server on standard input and output, with no network port. **Settings** has buttons that add it to Claude Code and ChatGPT, or copy the setup for another tool. It offers `models`, `ask` (a local model), `screen`, `act` (mouse, keyboard, files, commands) and `freedom` (a whole task). Risky actions show a Windows Yes or No question unless you add `--auto`. A connected tool can see your screen, so add only tools you trust. The model is unloaded after three idle minutes. It loads separately from the app's own, so use one at a time on an 8 GB card.
+`emancipated-cli.exe mcp` is an [MCP](https://modelcontextprotocol.io) server on standard input and output, with no network port. **Settings** has buttons that add it to Claude Code and ChatGPT, or copy the setup for another tool. It offers `models`, `ask` (a local model), `screen`, `act` (mouse, keyboard, files, commands) and `freebird` (a whole task). Risky actions show a Windows Yes or No question unless you add `--auto`. A connected tool can see your screen, so add only tools you trust. The model is unloaded after three idle minutes. It loads separately from the app's own, so use one at a time on an 8 GB card.
 
 ## Calls
 
@@ -120,7 +120,7 @@ The models are abliterated and the CLI adds no content filter, so it will attemp
 - Normal chats, titles, preferences and optional memory are serialized locally. [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) protects the library for the current Windows account. Files live under `%LOCALAPPDATA%\Emancipated`. The temporary file is encrypted before it is written. The app saves on submission and completion. Unexpected termination during streaming may lose a partial answer.
 - **Memory** is a user-edited note, up to 1,200 characters. It accompanies every regular request. Clearing it does not remove earlier chats. The app never automatically extracts memories.
 - **Incognito** (the sunglasses at the top right) uses a separate in-memory conversation and ignores saved notes and chats. Copy and Cut are disabled in this mode. Starting a new chat, exiting the mode or closing the app discards that session. The app requests [Windows capture exclusion](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity) in this mode. There is no guarantee against other screen capture tools, page files, crash dumps, keyloggers, administrators or software running as you. Agent actions in incognito are not logged by the app, but the files they write, the commands they run and the sites they contact are outside its control. A second instance or an unreadable vault causes a temporary-only session.
-- The interface renders text without fetching remote content. There is no telemetry or automatic updates, and no online inference unless you choose a Claude or ChatGPT model, which then receives those messages and, in Freedom mode, your screen. Model output is acted on only in Agent and Freedom modes. Normal-mode clipboard copies can be retained or synced by Windows. Review Windows settings and backup policies as appropriate. File deletion is not secure erasure.
+- The interface renders text without fetching remote content. There is no telemetry or automatic updates, and no online inference unless you choose a Claude or ChatGPT model, which then receives those messages and, in Freebird, your screen. Model output is acted on only in Agent mode and Freebird. Normal-mode clipboard copies can be retained or synced by Windows. Review Windows settings and backup policies as appropriate. File deletion is not secure erasure.
 - Model files, executable dependencies, build outputs and local data are excluded from Git. The setup scripts contact public distribution services for downloads. No chat data is needed for setup. Treat the install folder and source of native libraries and weights as trusted. Do not replace them with unverified files.
 
 ## Build from source

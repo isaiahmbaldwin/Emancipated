@@ -89,7 +89,7 @@ pub enum State {
 pub enum Mode {
     HandsFree,
     PushToTalk,
-    // Hands-free, but only listens: speech for a text box or Freedom.
+    // Hands-free, but only listens: speech for a text box or Freebird.
     Dictate,
     // Speaks without opening the microphone, for voice previews.
     SpeakOnly,

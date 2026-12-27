@@ -26,7 +26,7 @@ unsafe extern "C" {
 use crate::agent::{self, Approval, Session};
 use crate::catalog::{Model, Template};
 use crate::cloud::{self, Plan};
-use crate::freedom::{Brain, CLOUD};
+use crate::freebird::{Brain, CLOUD};
 const WINDOW: usize = 8192;
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Turn {
@@ -102,21 +102,21 @@ pub struct Job {
     pub stop: Arc<AtomicBool>,
     pub tools: Option<Tools>,
     pub direct: Option<Direct>,
-    /// A place in `freedom::CLOUD` to answer instead of a model on this PC.
+    /// A place in `freebird::CLOUD` to answer instead of a model on this PC.
     pub cloud: Option<usize>,
 }
-/// A Freedom request, answered on its own channel instead of the chat's.
+/// A Freebird request, answered on its own channel instead of the chat's.
 pub struct Direct {
     pub system: String,
     pub msgs: Vec<Msg>,
     /// Pieces of the reply, then the whole of it or an error.
     pub out: mpsc::Sender<Result<String, Result<String, String>>>,
 }
-/// Freedom's local brain, running on the app's worker so one model is loaded.
+/// Freebird's local brain, running on the app's worker so one model is loaded.
 pub fn direct(
     tx: mpsc::Sender<Job>,
     spec: impl Fn() -> Spec + Send + 'static,
-) -> crate::freedom::Local {
+) -> crate::freebird::Local {
     Box::new(move |system, msgs, stop, say| {
         let (out, rx) = mpsc::channel();
         let halt = Arc::new(AtomicBool::new(false));
@@ -498,7 +498,7 @@ impl Engine {
         self.forget();
         unsafe { engine_close() };
     }
-    /// One quick Freedom reply, streamed to `say`.
+    /// One quick Freebird reply, streamed to `say`.
     pub fn think(
         &mut self,
         spec: &Spec,

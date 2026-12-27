@@ -2,7 +2,7 @@
 //! company's own program. Only what was said to such a model is ever sent.
 use crate::{
     engine::{Event, Msg, Role, Turn},
-    freedom::{Brain, CLOUD, STOPPED},
+    freebird::{Brain, CLOUD, STOPPED},
 };
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -199,7 +199,7 @@ mod tests {
     #[test]
     #[ignore = "Asks the vendors' programs a few short questions"]
     fn chats_through_a_plan() {
-        let which = std::env::var("FREEDOM_BRAIN").unwrap().parse().unwrap();
+        let which = std::env::var("FREEBIRD_BRAIN").unwrap().parse().unwrap();
         let mut plan = Plan::default();
         let stop = AtomicBool::new(false);
         let mut msgs = vec![Msg::new(
@@ -248,7 +248,7 @@ mod tests {
     #[ignore = "Has a plan's model use a tool, and names two short chats"]
     fn works_and_names_through_a_plan() {
         use crate::{agent, engine};
-        let which: usize = std::env::var("FREEDOM_BRAIN").unwrap().parse().unwrap();
+        let which: usize = std::env::var("FREEBIRD_BRAIN").unwrap().parse().unwrap();
         let dir = std::env::temp_dir().join(format!("emancipated-plan-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("note.txt"), "The code word is MARIGOLD.").unwrap();

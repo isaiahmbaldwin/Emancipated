@@ -1,4 +1,4 @@
-//! Freedom mode: an agent that sees the screen and works the mouse, keyboard and
+//! Freebird: an agent that sees the screen and works the mouse, keyboard and
 //! programs. Actions run while the model is still writing the rest of its reply.
 use crate::{
     agent::{self, Approval},
@@ -27,7 +27,7 @@ const MAX_LOOKS: usize = 80;
 // The longest side Claude reads without shrinking, which would shift positions.
 const IMAGE: i32 = 1568;
 
-/// What can run Freedom mode. The library stores the index, so only append.
+/// What can run Freebird. The library stores the index, so only append.
 /// `LOCAL` plus a place in the model list means a model on this PC.
 pub struct Cloud {
     pub name: &'static str,
@@ -69,7 +69,7 @@ pub const CLOUD: [Cloud; 5] = [
     },
 ];
 
-const RULES: &str = r#"You are Freedom, an agent that operates the user's own Windows PC for them. You act through the real mouse, keyboard, apps and shell. After each of your replies you are shown the screen again.
+const RULES: &str = r#"You are Freebird, an agent that operates the user's own Windows PC for them. You act through the real mouse, keyboard, apps and shell. After each of your replies you are shown the screen again.
 
 Reply with actions only, each a JSON object on its own line, and nothing else: no narration, no explanations. Speed matters most. Actions run immediately, in order, while you are still writing, so start acting at once and send as many together as you can predict. Actions:
 @ACTIONS@
@@ -342,8 +342,8 @@ pub fn connect(chatgpt: bool, server: &Path) -> String {
 }
 
 impl Brain {
-    /// Freedom on the user's plan.
-    pub fn freedom(which: &Cloud) -> Result<Self, String> {
+    /// Freebird on the user's plan.
+    pub fn freebird(which: &Cloud) -> Result<Self, String> {
         Self::cloud(which, &rules(BY_SIGHT), "low")
     }
     /// Can answer again after an error.
@@ -986,7 +986,7 @@ fn repeatable(task: &str, steps: &[Value]) -> bool {
     !steps.is_empty() && steps.len() < 9 && steps.iter().all(same)
 }
 
-/// Freedom mode on its own thread, for a window to talk to.
+/// Freebird on its own thread, for a window to talk to.
 pub struct Session {
     tasks: mpsc::Sender<String>,
     approvals: mpsc::Sender<Approval>,
@@ -1478,16 +1478,16 @@ mod tests {
         assert_eq!(l.skills.len(), 1, "a question and its answer are no skill");
         assert!(l.skills[0].task.contains("red one") && !l.skills[0].instant);
     }
-    // FREEDOM_BRAIN is a place in CLOUD, or the file name of a local model.
+    // FREEBIRD_BRAIN is a place in CLOUD, or the file name of a local model.
     #[test]
-    #[ignore = "Drives the real desktop with the task in FREEDOM_TASK"]
+    #[ignore = "Drives the real desktop with the task in FREEBIRD_TASK"]
     fn drive() {
         let var = |k| std::env::var(k).unwrap();
         let begun = Instant::now();
         let at = || begun.elapsed().as_millis();
-        let which = var("FREEDOM_BRAIN");
+        let which = var("FREEBIRD_BRAIN");
         let mut brain = match which.parse::<usize>() {
-            Ok(i) => Brain::freedom(&CLOUD[i]).unwrap(),
+            Ok(i) => Brain::freebird(&CLOUD[i]).unwrap(),
             Err(_) => {
                 let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
                 let mut engine = crate::engine::Engine::new(root.into()).unwrap();
@@ -1509,7 +1509,12 @@ mod tests {
             send: &|e| println!("{:6} {e:?}", at()),
             more: &mut || None,
         };
-        let r = work(&mut brain, &var("FREEDOM_TASK"), &mut Hands::default(), run);
+        let r = work(
+            &mut brain,
+            &var("FREEBIRD_TASK"),
+            &mut Hands::default(),
+            run,
+        );
         println!("{:6} {r:?}", at());
         r.unwrap();
     }

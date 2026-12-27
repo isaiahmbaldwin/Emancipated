@@ -5,7 +5,7 @@ use emancipated::catalog::{self, Catalog, CustomModel, MODELS, Source, Template}
 use emancipated::cloud::{PLAN, plan};
 use emancipated::desktop;
 use emancipated::engine::{self, Event as Reply, Job, Spec, Step, Tools, Turn, cap};
-use emancipated::freedom::{self, Brain, CLOUD, LOCAL};
+use emancipated::freebird::{self, Brain, CLOUD, LOCAL};
 use emancipated::learned::Learned;
 use emancipated::style::{self, *};
 use emancipated::vault::{Chat, Library, Vault};
@@ -39,11 +39,11 @@ enum Dialog {
     Voice,
     Voices,
     Help,
-    Freedom,
+    Freebird,
 }
-// Freedom mode turns the window into a small bar above the other apps.
+// Freebird turns the window into a small bar above the other apps.
 struct Free {
-    session: freedom::Session,
+    session: freebird::Session,
     learned: Arc<std::sync::Mutex<Learned>>,
     // Who said a line, for its color: the user, the model, or an action.
     log: Vec<(Line, String)>,
@@ -56,7 +56,7 @@ struct Free {
 #[derive(Clone, Copy, PartialEq)]
 enum Line {
     You,
-    Freedom,
+    Freebird,
     Act,
 }
 const BAR: Vec2 = vec2(640., 240.);
@@ -127,7 +127,7 @@ struct App {
     since: std::time::Instant,
     // Speaks samples in the voice picker when no call is on.
     preview: Option<Voice>,
-    // Turns speech into text for the message box, or into Freedom tasks.
+    // Turns speech into text for the message box, or into Freebird tasks.
     mic: Option<Voice>,
     // Send the message once the last words have been written down.
     send_heard: bool,
@@ -232,8 +232,8 @@ impl App {
     }
     fn find_clouds(&mut self) {
         self.clouds = [
-            freedom::claude_exe().is_some(),
-            freedom::codex_exe().is_some(),
+            freebird::claude_exe().is_some(),
+            freebird::codex_exe().is_some(),
         ];
     }
     fn custom(&self, i: usize) -> Option<&CustomModel> {
@@ -561,11 +561,11 @@ impl App {
             self.dialog = Some(Dialog::Voice);
         }
     }
-    // Speech for the message box, or for Freedom, which works on it in order.
+    // Speech for the message box, or for Freebird, which works on it in order.
     fn take_dictation(&mut self, ctx: &Context) {
         while let Some(e) = self.mic.as_ref().and_then(|v| v.events.try_recv().ok()) {
             match e {
-                voice::Event::Heard(t) if self.free.is_some() => self.tell_freedom(&t),
+                voice::Event::Heard(t) if self.free.is_some() => self.tell_freebird(&t),
                 voice::Event::Heard(t) => {
                     if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
                         self.input.push(' ');
@@ -842,28 +842,28 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
     }
-    // Where Freedom's brain comes from, by its number in the library.
+    // Where Freebird's brain comes from, by its number in the library.
     fn brain_name(&self, i: usize) -> String {
         match i.checked_sub(LOCAL) {
             Some(m) => self.model_name(m.min(self.model_count() - 1)),
             None => CLOUD[i.min(CLOUD.len() - 1)].name.into(),
         }
     }
-    fn open_freedom(&mut self) {
+    fn open_freebird(&mut self) {
         if self.private.is_some() {
-            self.notice = "Freedom mode is off in Incognito. Leave it first.".into();
+            self.notice = "Freebird is off in Incognito. Leave it first.".into();
             return;
         }
         self.find_clouds();
-        self.dialog = Some(Dialog::Freedom);
+        self.dialog = Some(Dialog::Freebird);
     }
-    fn begin_freedom(&mut self, ctx: &Context) {
+    fn begin_freebird(&mut self, ctx: &Context) {
         self.stop_voice();
         self.dialog = None;
         self.input.clear();
         let which = self.data.brain;
         let make: Box<dyn Fn() -> Result<Brain, String> + Send> = match which.checked_sub(LOCAL) {
-            None => Box::new(move || Brain::freedom(&CLOUD[which.min(CLOUD.len() - 1)])),
+            None => Box::new(move || Brain::freebird(&CLOUD[which.min(CLOUD.len() - 1)])),
             Some(i) => {
                 let (tx, i) = (self.tx.clone(), i.min(self.model_count() - 1));
                 let (name, file) = (self.spec(i).name, self.spec(i).file);
@@ -881,7 +881,7 @@ impl App {
         };
         let wake = ctx.clone();
         let learned = Arc::new(std::sync::Mutex::new(self.data.learned.clone()));
-        let session = freedom::Session::begin(
+        let session = freebird::Session::begin(
             make,
             self.data.auto,
             learned.clone(),
@@ -920,7 +920,7 @@ impl App {
             self.toggle_mic(ctx);
         }
     }
-    fn end_freedom(&mut self, ctx: &Context) {
+    fn end_freebird(&mut self, ctx: &Context) {
         let Some(free) = self.free.take() else {
             return;
         };
@@ -940,7 +940,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(maximized));
         }
     }
-    fn tell_freedom(&mut self, task: &str) {
+    fn tell_freebird(&mut self, task: &str) {
         let task = task.trim();
         let Some(free) = self.free.as_mut().filter(|_| !task.is_empty()) else {
             return;
@@ -955,13 +955,13 @@ impl App {
         free.busy = true;
         free.status = "Looking".into();
     }
-    fn tick_freedom(&mut self) {
+    fn tick_freebird(&mut self) {
         let Some(free) = &mut self.free else { return };
         let mut done = false;
         while let Ok(e) = free.session.events.try_recv() {
             match e {
                 Reply::Text(t) => {
-                    free.log.push((Line::Freedom, t));
+                    free.log.push((Line::Freebird, t));
                     free.status = "Working".into();
                 }
                 Reply::Step(s) => {
@@ -977,7 +977,7 @@ impl App {
                 Reply::Status(s) => free.status = s,
                 Reply::End { .. } | Reply::Error(_) => {
                     if let Reply::Error(e) = e {
-                        free.log.push((Line::Freedom, e));
+                        free.log.push((Line::Freebird, e));
                     }
                     free.busy = false;
                     free.status.clear();
@@ -994,7 +994,7 @@ impl App {
             self.save();
         }
     }
-    fn freedom_bar(&mut self, ui: &mut Ui) {
+    fn freebird_bar(&mut self, ui: &mut Ui) {
         let c = self.pal();
         let ctx = ui.ctx().clone();
         let r = ui.max_rect();
@@ -1019,7 +1019,7 @@ impl App {
         let title = p.text(
             dot + vec2(18., 0.),
             Align2::LEFT_CENTER,
-            "FREEDOM",
+            "FREEBIRD",
             mono(13.),
             c.ink,
         );
@@ -1044,7 +1044,7 @@ impl App {
         };
         let exit = top(ui, "free-exit", "EXIT", 56.).on_hover_text("Back to Emancipated");
         let small = top(ui, "free-min", "—", 34.).on_hover_text("Minimize");
-        let brain = top(ui, "free-brain", "BRAIN", 62.).on_hover_text("Choose what runs Freedom");
+        let brain = top(ui, "free-brain", "BRAIN", 62.).on_hover_text("Choose what runs Freebird");
         let label = if voice.is_some() { "MIC ON" } else { "MIC" };
         let mic = top(ui, "free-mic", label, 68.)
             .on_hover_text("Talk instead of typing. Keep talking while it works");
@@ -1058,7 +1058,7 @@ impl App {
             if !self.notice.is_empty() {
                 let note = std::mem::take(&mut self.notice);
                 let free = self.free.as_mut().unwrap();
-                free.log.push((Line::Freedom, note));
+                free.log.push((Line::Freebird, note));
             }
         }
         let foot = rect(r.left() + 10., r.bottom() - 48., r.width() - 20., 38.);
@@ -1090,7 +1090,7 @@ impl App {
                     ui.add(
                         Label::new(match who {
                             Line::You => text(line, 14.5, c.dim),
-                            Line::Freedom => text(line, 14.5, c.ink),
+                            Line::Freebird => text(line, 14.5, c.ink),
                             Line::Act => text(line, 12., c.accent).font(mono(12.)),
                         })
                         .wrap(),
@@ -1151,7 +1151,7 @@ impl App {
             self.free.as_ref().unwrap().session.stop();
         } else if hit.clicked() || enter {
             let task = std::mem::take(&mut self.input);
-            self.tell_freedom(&task);
+            self.tell_freebird(&task);
             edit.request_focus();
         }
         if let Some(a) = answer {
@@ -1164,9 +1164,9 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         }
         if exit.clicked() || brain.clicked() {
-            self.end_freedom(&ctx);
+            self.end_freebird(&ctx);
             if brain.clicked() {
-                self.open_freedom();
+                self.open_freebird();
             }
         }
         if busy {
@@ -1176,7 +1176,7 @@ impl App {
     // Register the MCP server with the tools that have a command for it.
     fn connections(&mut self, ui: &mut Ui, c: Palette) {
         ui.label(text("OTHER AI TOOLS", 12., c.accent).font(mono(12.)));
-        ui.label(text("Let Claude Code, ChatGPT and other tools on this PC use your local models, see your screen and run Freedom tasks through MCP. Risky actions still ask you first.",13.,c.dim));
+        ui.label(text("Let Claude Code, ChatGPT and other tools on this PC use your local models, see your screen and run Freebird tasks through MCP. Risky actions still ask you first.",13.,c.dim));
         let server = self.root.join("emancipated-cli.exe");
         ui.horizontal(|ui| {
             for (label, chatgpt) in [("ADD TO CLAUDE CODE", false), ("ADD TO CHATGPT", true)] {
@@ -1185,7 +1185,7 @@ impl App {
                         (self.linked.clone(), server.clone(), ui.ctx().clone());
                     *linked.lock().unwrap() = "Connecting…".into();
                     std::thread::spawn(move || {
-                        let note = freedom::connect(chatgpt, &server);
+                        let note = freebird::connect(chatgpt, &server);
                         *linked.lock().unwrap() = note;
                         ctx.request_repaint();
                     });
@@ -1196,7 +1196,7 @@ impl App {
                 .on_hover_text("For any other MCP tool")
                 .clicked()
             {
-                ui.ctx().copy_text(freedom::setup(&server));
+                ui.ctx().copy_text(freebird::setup(&server));
                 *self.linked.lock().unwrap() =
                     "Copied. Paste it into the tool's MCP settings.".into();
             }
@@ -1206,8 +1206,8 @@ impl App {
             ui.label(text(note, 13., c.accent));
         }
     }
-    fn freedom_setup(&mut self, ui: &mut Ui, c: Palette) {
-        ui.label(text("Freedom works in your real apps for you: it sees the screen and uses the mouse, keyboard, files and commands. It asks before it sends, deletes, buys, installs or runs anything.",14.,c.dim));
+    fn freebird_setup(&mut self, ui: &mut Ui, c: Palette) {
+        ui.label(text("Freebird works in your real apps for you: it sees the screen and uses the mouse, keyboard, files and commands. It asks before it sends, deletes, buys, installs or runs anything.",14.,c.dim));
         if self.data.auto {
             ui.label(text(
                 "Autonomous is on in Settings, so it will not ask.",
@@ -1400,7 +1400,7 @@ impl App {
             } else {
                 "NEW CHAT"
             },
-            "FREEDOM",
+            "FREEBIRD",
         ]
         .into_iter()
         .enumerate()
@@ -1444,7 +1444,7 @@ impl App {
                 if i == 0 {
                     self.switch(&ctx, private, None);
                 } else {
-                    self.open_freedom();
+                    self.open_freebird();
                 }
             }
         }
@@ -2508,7 +2508,7 @@ impl App {
         let popup=Modal::new(Id::new("dialog")).frame(Frame::new().fill(c.card).stroke(Stroke::new(1.0_f32,c.ink)).inner_margin(22)).show(ctx,|ui|{
             ui.set_width(475.);
             let tall=(ctx.content_rect().height()-190.).min(560.);
-            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::Models=>("Models","DONE"),Dialog::Remove(_)=>("Remove this model?","REMOVE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Freedom=>("Freedom mode","START"),Dialog::Help=>("Guide","DONE")};
+            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::Models=>("Models","DONE"),Dialog::Remove(_)=>("Remove this model?","REMOVE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Freebird=>("Freebird","START"),Dialog::Help=>("Guide","DONE")};
             ui.label(RichText::new(name).font(title(22.)));
             ui.add_space(4.);
             match d {
@@ -2560,8 +2560,8 @@ impl App {
                     }
                     ui.label(text("AGENT ACTIONS",12.,c.accent).font(mono(12.)));
                     if option(ui,!self.data.auto,"Confirm each action","Commands, file writes, web searches and page fetches wait for your approval. Recommended.",c){self.data.auto=false;self.always=false;self.save();}
-                    if option(ui,self.data.auto,"Autonomous","Agent and Freedom modes act without asking. A model can delete or overwrite files by mistake, and a web page it reads could mislead it. There is no undo.",c){self.data.auto=true;self.save();}
-                    ui.label(text("Applies to Agent mode from the next message, and to Freedom mode when you start it. Chat mode never uses tools.",13.,c.dim));
+                    if option(ui,self.data.auto,"Autonomous","Agent mode and Freebird act without asking. A model can delete or overwrite files by mistake, and a web page it reads could mislead it. There is no undo.",c){self.data.auto=true;self.save();}
+                    ui.label(text("Applies to Agent mode from the next message, and to Freebird when you start it. Chat mode never uses tools.",13.,c.dim));
                     ui.add_space(4.);
                     ui.label(text("VOICE",12.,c.accent).font(mono(12.)));
                     self.voices(ui,c);
@@ -2575,7 +2575,7 @@ impl App {
                     self.connections(ui,c);
                     ui.add_space(4.);
                     ui.label(text("ABOUT",12.,c.accent).font(mono(12.)));
-                    ui.label("Local models run in this process with no server and no telemetry. If you pick a Claude or ChatGPT model, your messages to it, and in Freedom mode your screen, go to that company under your own account. Otherwise the network is used only for downloads you start and for what Agent and Freedom modes do: web searches, page fetches and any command or app that goes online.");
+                    ui.label("Local models run in this process with no server and no telemetry. If you pick a Claude or ChatGPT model, your messages to it, and in Freebird your screen, go to that company under your own account. Otherwise the network is used only for downloads you start and for what Agent mode and Freebird do: web searches, page fetches and any command or app that goes online.");
                     ui.label(text("PRIVACY",12.,c.accent).font(mono(12.)));
                     ui.label("Regular chats and memory are encrypted for your Windows account in %LOCALAPPDATA%\\Emancipated.");
                     ui.label(text("Other programs running as you may access saved data. Incognito skips the library. Windows paging, screen capture and crash dumps are outside the app’s control.",14.,c.dim));
@@ -2588,7 +2588,7 @@ impl App {
                     if !self.catalog.note.is_empty(){ui.label(text(&self.catalog.note,13.,c.accent));}
                 }
                 Dialog::Voices=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|self.voices(ui,c));}
-                Dialog::Freedom=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|self.freedom_setup(ui,c));}
+                Dialog::Freebird=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|self.freebird_setup(ui,c));}
                 Dialog::Rename=>{ui.add(TextEdit::singleline(&mut self.edit).desired_width(f32::INFINITY).char_limit(90));}
                 Dialog::Delete=>{ui.label("This removes the conversation from your encrypted library. This action cannot be undone.");}
             }
@@ -2606,7 +2606,7 @@ impl App {
                         Dialog::Install(i)=>{self.catalog.start(i,None);self.dialog=Some(Dialog::Models);return;}
                         Dialog::Custom=>{let url=self.cm_url.trim().to_string();if !url.is_empty(){self.add_custom(Source::Url(url),0);}return;}
                         Dialog::Voice=>{self.catalog.start_speech();return;}
-                        Dialog::Freedom=>{self.begin_freedom(ctx);return;}
+                        Dialog::Freebird=>{self.begin_freebird(ctx);return;}
                         Dialog::Models|Dialog::Settings|Dialog::Voices|Dialog::Help=>()
                     }
                     self.dialog=None;
@@ -2666,16 +2666,16 @@ const GUIDE: [(&str, &str); 13] = [
         "By default the agent waits for you before it runs a command, writes a file, searches or opens a page. The card shows exactly what it wants to do. **Approve** allows that one action, **Deny** refuses it, and **Always this session** allows everything until you switch chats or close the app.\n\n**Settings** can turn on **Autonomous**, which never asks. Local models make mistakes and there is no undo, so keep important files backed up.",
     ),
     (
-        "FREEDOM MODE",
-        "**Freedom** in the sidebar, or **Ctrl + Shift + Space** from anywhere while the app is open, lets a model work in your real apps. It sees the screen and uses the mouse and keyboard, opens apps and sites, handles files and runs commands. It works silently. When it needs to show, tell or ask you something, it draws arrows, circles and notes on your screen.\n\nThe window becomes a small bar that stays on top. Type a task and press **Go**, or turn on **Mic** and say it. Keep talking while it works: what you add is done next. Move the mouse or type to pause it. Press **Esc** twice, press **Stop** or say “stop” to stop it.\n\nIt learns. What worked and what you prefer is saved on this PC, so a repeated task goes faster. Say “no” or “undo” right after a task to make it forget that one. The Freedom window lists everything it learned, with a **Forget** button. What it learned with a local model is never shown to Claude or ChatGPT.\n\nIt asks before it runs a command, writes a file, sends, buys, deletes, installs or closes something you did not ask to close. It can misjudge what a button does, so save your work first and watch it. **Autonomous** in **Settings** turns the questions off.\n\nChoose what runs it. **Claude** and **ChatGPT** use the plans you are signed in to on this PC, count toward their limits, and receive pictures of your screen. **Local models** keep everything here but only manage simple tasks. It cannot control apps running as administrator or Windows permission screens.",
+        "FREEBIRD",
+        "**Freebird** in the sidebar, or **Ctrl + Shift + Space** from anywhere while the app is open, lets a model work in your real apps. It sees the screen and uses the mouse and keyboard, opens apps and sites, handles files and runs commands. It works silently. When it needs to show, tell or ask you something, it draws arrows, circles and notes on your screen.\n\nThe window becomes a small bar that stays on top. Type a task and press **Go**, or turn on **Mic** and say it. Keep talking while it works: what you add is done next. Move the mouse or type to pause it. Press **Esc** twice, press **Stop** or say “stop” to stop it.\n\nIt learns. What worked and what you prefer is saved on this PC, so a repeated task goes faster. Say “no” or “undo” right after a task to make it forget that one. The Freebird window lists everything it learned, with a **Forget** button. What it learned with a local model is never shown to Claude or ChatGPT.\n\nIt asks before it runs a command, writes a file, sends, buys, deletes, installs or closes something you did not ask to close. It can misjudge what a button does, so save your work first and watch it. **Autonomous** in **Settings** turns the questions off.\n\nChoose what runs it. **Claude** and **ChatGPT** use the plans you are signed in to on this PC, count toward their limits, and receive pictures of your screen. **Local models** keep everything here but only manage simple tasks. It cannot control apps running as administrator or Windows permission screens.",
     ),
     (
         "OTHER AI TOOLS",
-        "**Settings** can add Emancipated to Claude Code, ChatGPT and other tools that support MCP. They can then ask your local models, see your screen, use the mouse and keyboard, or hand over a whole Freedom task. Windows shows a Yes or No question before risky actions. Whatever such a tool sees goes to the company behind it.",
+        "**Settings** can add Emancipated to Claude Code, ChatGPT and other tools that support MCP. They can then ask your local models, see your screen, use the mouse and keyboard, or hand over a whole Freebird task. Windows shows a Yes or No question before risky actions. Whatever such a tool sees goes to the company behind it.",
     ),
     (
         "INTERNET",
-        "Local chats stay on this PC. Agent and Freedom modes can go online. A search sends your query to DuckDuckGo and, if that finds nothing, to Wikipedia. Reading a page contacts that site. Commands the agent runs may also use the network. Claude and ChatGPT models work over the internet, and only when you pick them.",
+        "Local chats stay on this PC. Agent mode and Freebird can go online. A search sends your query to DuckDuckGo and, if that finds nothing, to Wikipedia. Reading a page contacts that site. Commands the agent runs may also use the network. Claude and ChatGPT models work over the internet, and only when you pick them.",
     ),
     (
         "CALLS AND VOICES",
@@ -2857,11 +2857,11 @@ fn step(
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.tick(ctx);
-        self.tick_freedom();
+        self.tick_freebird();
         if SUMMONED.swap(false, Ordering::Relaxed) {
             self.focus = true;
             if self.free.is_none() && self.dialog.is_none() {
-                self.open_freedom();
+                self.open_freebird();
             }
         }
         self.listen(ctx);
@@ -2903,7 +2903,7 @@ impl eframe::App for App {
             .frame(Frame::new().fill(self.pal().page))
             .show(ctx, |ui| {
                 if self.free.is_some() {
-                    return self.freedom_bar(ui);
+                    return self.freebird_bar(ui);
                 }
                 let r = ui.max_rect();
                 let width = if self.collapsed {
@@ -2932,7 +2932,7 @@ impl eframe::App for App {
         if exclude {
             ctx.output_mut(|o| o.commands.clear());
         }
-        // Freedom must not see its own bar while it works.
+        // Freebird must not see its own bar while it works.
         let exclude = exclude || self.free.as_ref().is_some_and(|f| f.busy && !f.asking);
         if exclude != self.capture_excluded
             && let Ok(window) = frame.window_handle()
