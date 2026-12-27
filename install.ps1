@@ -1,0 +1,48 @@
+param([switch]$Prepared)
+$ErrorActionPreference='Stop'
+Set-Location $PSScriptRoot
+if (!$Prepared) { & "$PSScriptRoot\prepare.ps1" }
+$assets=(Get-Content -Raw assets.json | ConvertFrom-Json).PSObject.Properties
+if ($Prepared) {
+    foreach ($asset in $assets) {
+        if ((Get-FileHash -LiteralPath $asset.Name).Hash -ne $asset.Value) {throw "Invalid asset $($asset.Name)"}
+    }
+    cargo build --release --locked --offline
+} else {
+    cargo build --release --locked
+}
+if ($LASTEXITCODE -ne 0) {throw "Rust build failed"}
+$dest=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Emancipated'
+$exe=Join-Path $dest 'Emancipated.exe'
+if (Get-Process -Name 'Emancipated' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {throw "Close Emancipated first."}
+foreach ($dir in 'runtime','models') { [void](New-Item -ItemType Directory -Force -Path (Join-Path $dest $dir)) }
+foreach ($asset in $assets) {
+    $file=$asset.Name
+    if ($file.StartsWith('native/')) { continue }
+    $target=Join-Path $dest $file
+    if ($file.EndsWith('.gguf')) {
+        if (Test-Path -LiteralPath $target) {
+            if ((Get-FileHash -LiteralPath $target).Hash -eq $asset.Value) { continue }
+            throw "Unexpected model at $target. Move it aside before reinstalling."
+        }
+        # Save disk space on NTFS. Removing the project later leaves the installed link intact.
+        try {
+            [void](New-Item -ItemType HardLink -Path $target -Target (Resolve-Path $file).Path)
+            continue
+        } catch { Write-Output "Using independent file copy for $file" }
+    }
+    Copy-Item -LiteralPath $file -Destination $target -Force
+}
+Copy-Item -LiteralPath 'target\release\emancipated.exe' -Destination $exe -Force
+$shell=New-Object -ComObject WScript.Shell
+foreach ($folder in 'DesktopDirectory','Programs') {
+    $path=Join-Path ([Environment]::GetFolderPath($folder)) 'Emancipated.lnk'
+    $link=$shell.CreateShortcut($path)
+    $link.TargetPath=$exe
+    $link.WorkingDirectory=$dest
+    $link.IconLocation="$exe,0"
+    $link.Description='Emancipated - local AI chat'
+    $link.Save()
+    Write-Output $path
+}
+Write-Output "Installed $exe"

@@ -1,0 +1,53 @@
+# Emancipated
+
+A Windows desktop chat app written in Rust with egui and a small native bridge to llama.cpp. Inference runs in the app process. No accounts, API keys, Ollama service, browser, cloud fallback or network listener are required.
+
+## Use
+
+Open **Emancipated** from Start. Choose a model in the top left, enter a prompt, and press Enter. Shift+Enter adds a line, Esc stops generation, and Ctrl+N starts a fresh chat in the current mode. Retry replaces the last answer using the current model and effort. Select a chat in the sidebar to resume, rename or delete it. Search covers titles, questions and replies.
+
+| Local model | Approximate file size | Quick | Balanced | Deep |
+| --- | ---: | --- | --- | --- |
+| Qwen3 8B (default) | 5.23 GB | Direct answer | 384 thinking tokens | 1,536 thinking tokens |
+| Qwen3 4B Thinking 2507 | 2.50 GB | 128 thinking tokens | 512 thinking tokens | 1,536 thinking tokens |
+| Microsoft Phi-4 Mini Instruct | 2.49 GB | Concise | Explanatory | Detailed |
+
+The effort slider also sets answer limits of 1,024, 2,048 or 3,072 tokens. These are upper bounds. More effort may improve complex answers but does not guarantee accuracy. Phi uses instructions and answer limits. The Qwen reasoning budgets are enforced by closing the thinking section when it reaches the cap. Reasoning text is not part of saved chat history. The displayed rate counts generated tokens, including thinking, after prompt evaluation.
+
+Only one model is loaded at a time. It stays warm for three minutes after a request. The engine tries CUDA, partial offload and then CPU. Context is 8,192 tokens shared between instructions, memory, recent turns and the new response. Up to 24 turns are included. The app marks replies when older turns were omitted. Switching models within a chat includes recent conversation text.
+
+## Privacy and limits
+
+- Normal chats, titles, preferences and optional memory are serialized locally. [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) protects the library for the current Windows account. Files live under `%LOCALAPPDATA%\Emancipated`. The temporary file is encrypted before it is written. The app saves on submission and completion. Unexpected termination during streaming may lose a partial answer.
+- **Memory** is a user-edited note, up to 1,200 characters. It accompanies every regular request. Clearing it does not remove earlier chats. The app never automatically extracts memories.
+- **Incognito** uses a separate in-memory conversation and ignores saved notes and chats. Copy and Cut are disabled in this mode. Starting a new chat, exiting the mode or closing the app discards that session. The app requests [Windows capture exclusion](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity) in this mode. There is no guarantee against other screen capture tools, page files, crash dumps, keyloggers, administrators or software running as you. A second instance or an unreadable vault causes a temporary-only session.
+- The interface renders text without fetching remote content or executing model output. No model tools, telemetry, automatic updates or online inference are implemented. Normal-mode clipboard copies can be retained or synced by Windows. Review Windows settings and backup policies as appropriate. File deletion is not secure erasure.
+- Model files, executable dependencies, build outputs and local data are excluded from Git. The setup scripts contact public distribution services for downloads. No chat data is needed for setup. Treat the install folder and source of native libraries and weights as trusted. Do not replace them with unverified files.
+
+## Build and install
+
+Use Windows x64, a recent Rust stable MSVC toolchain, Visual Studio C++ Build Tools with the Windows SDK, PowerShell 7 and curl.exe. For GPU acceleration use a CUDA 13.5 compatible NVIDIA driver. Allow roughly 15 GB of free space plus build caches, more when hard links are unavailable. Tested on an RTX 3070 Ti with 8 GB VRAM.
+
+From the repository directory in PowerShell run
+
+```powershell
+.\install.ps1
+```
+
+The script runs [prepare.ps1](prepare.ps1), checks pinned SHA-256 values in [assets.json](assets.json), builds the locked release, installs under `%LOCALAPPDATA%\Programs\Emancipated` and adds Start menu and desktop shortcuts. It uses matching cached Ollama files when available and otherwise downloads fixed blobs from the Ollama registry. Installed weights use hard links to the prepared models where supported. Removing the source checkout leaves the installed files usable. Editing a hard-linked file in place affects both locations.
+
+For development or offline rebuilding after preparation and Cargo dependency caching
+
+```powershell
+cargo run --release --locked --offline
+cargo test --release --locked --offline
+cargo clippy --release --locked --offline --all-targets -- -D warnings
+cargo test --release --locked --offline smoke -- --ignored --nocapture
+.\install.ps1 -Prepared
+```
+
+The smoke test loads all three real models and requires CUDA. Close the installed app before reinstalling. To uninstall, close the app and remove the install folder and its shortcuts. The separate local data folder contains your history. Preserve it if you want to keep the chats.
+
+## Upstream components
+
+[llama.cpp b13735](https://github.com/ggml-org/llama.cpp/releases/tag/b13735) supplies the matching headers and runtime. Models are standard quantized releases of [Qwen3 8B](https://huggingface.co/Qwen/Qwen3-8B), [Qwen3 4B Thinking](https://huggingface.co/Qwen/Qwen3-4B-Thinking-2507) and [Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct). Their upstream licenses are installed alongside the models. The app does not modify their training or remove safeguards.

@@ -1,0 +1,10 @@
+/target/
+/models/
+/packages/
+/runtime/
+/native/include/
+/dist/
+*.vault
+*.tmp
+*.log
+*.png
