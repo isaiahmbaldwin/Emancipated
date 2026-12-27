@@ -31,13 +31,16 @@ foreach ($asset in $assets) {
     if ($path.StartsWith('models/')) {
         $local="$HOME\.ollama\models\blobs\sha256-$hash"
         $family=switch -Wildcard ($path) {
-            'models/phi4-*' { 'phi4-mini' }
-            'models/qwen3-*' { 'qwen3' }
-            'models/qwen2.5-coder-*' { 'qwen2.5-coder' }
-            'models/smollm2-*' { 'smollm2' }
+            'models/foundation-sec-8b-abliterated.gguf' { 'huihui_ai/foundation-sec-abliterated'; break }
+            'models/qwen2.5-coder-7b-abliterated.gguf' { 'huihui_ai/qwen2.5-coder-abliterate'; break }
+            'models/qwen3-8b-abliterated.gguf' { 'huihui_ai/qwen3-abliterated'; break }
+            'models/phi4-*' { 'library/phi4-mini' }
+            'models/qwen3-*' { 'library/qwen3' }
+            'models/qwen2.5-coder-*' { 'library/qwen2.5-coder' }
+            'models/smollm2-*' { 'library/smollm2' }
             default { throw "Unknown model family $path" }
         }
         if ((Test-Path $local) -and !(Test-Path $path)) {Copy-Item -LiteralPath $local -Destination $path}
-        Get-VerifiedFile $path $hash "https://registry.ollama.ai/v2/library/$family/blobs/sha256:$hash"
+        Get-VerifiedFile $path $hash "https://registry.ollama.ai/v2/$family/blobs/sha256:$hash"
     } elseif (!$ModelsOnly -and (Get-FileHash -LiteralPath $path).Hash -ne $hash) {throw "Invalid asset $path"}
 }

@@ -31,13 +31,13 @@ impl fmt::Display for Model {
         f.write_str(self.name)
     }
 }
-pub const MODELS: [Model; 7] = [
+pub const MODELS: [Model; 10] = [
     Model {
         name: "Qwen3 4B",
         file: "qwen3-4b.gguf",
         detail: "Fast reasoning",
         bytes: 2497280480,
-        family: "qwen3",
+        family: "library/qwen3",
         extra: None,
     },
     Model {
@@ -45,7 +45,7 @@ pub const MODELS: [Model; 7] = [
         file: "qwen3-8b.gguf",
         detail: "General purpose + reasoning",
         bytes: 5225374496,
-        family: "qwen3",
+        family: "library/qwen3",
         extra: None,
     },
     Model {
@@ -53,7 +53,7 @@ pub const MODELS: [Model; 7] = [
         file: "phi4-mini.gguf",
         detail: "Instructions and writing",
         bytes: 2491874624,
-        family: "phi4-mini",
+        family: "library/phi4-mini",
         extra: None,
     },
     Model {
@@ -61,7 +61,7 @@ pub const MODELS: [Model; 7] = [
         file: "qwen2.5-coder-7b.gguf",
         detail: "Programming and code review",
         bytes: 4683074048,
-        family: "qwen2.5-coder",
+        family: "library/qwen2.5-coder",
         extra: None,
     },
     Model {
@@ -69,7 +69,7 @@ pub const MODELS: [Model; 7] = [
         file: "smollm2-1.7b.gguf",
         detail: "Lightweight chat",
         bytes: 1820414656,
-        family: "smollm2",
+        family: "library/smollm2",
         extra: None,
     },
     Model {
@@ -77,7 +77,7 @@ pub const MODELS: [Model; 7] = [
         file: "qwen2.5-1.5b.gguf",
         detail: "Compact multilingual chat",
         bytes: 986048512,
-        family: "qwen2.5",
+        family: "library/qwen2.5",
         extra: Some("183715c435899236895da3869489cc30ac241476b4971a20285b1a462818a5b4"),
     },
     Model {
@@ -85,8 +85,32 @@ pub const MODELS: [Model; 7] = [
         file: "qwen2.5-7b.gguf",
         detail: "Multilingual writing",
         bytes: 4683073952,
-        family: "qwen2.5",
+        family: "library/qwen2.5",
         extra: Some("2bada8a7450677000f678be90653b85d364de7db25eb5ea54136ada5f3933730"),
+    },
+    Model {
+        name: "Qwen3 8B Uncensored",
+        file: "qwen3-8b-abliterated.gguf",
+        detail: "No refusals · general purpose + reasoning",
+        bytes: 5027779392,
+        family: "huihui_ai/qwen3-abliterated",
+        extra: None,
+    },
+    Model {
+        name: "Qwen2.5-Coder 7B Uncensored",
+        file: "qwen2.5-coder-7b-abliterated.gguf",
+        detail: "No refusals · programming and exploit analysis",
+        bytes: 4683074080,
+        family: "huihui_ai/qwen2.5-coder-abliterate",
+        extra: None,
+    },
+    Model {
+        name: "Foundation-Sec 8B Uncensored",
+        file: "foundation-sec-8b-abliterated.gguf",
+        detail: "No refusals · cybersecurity knowledge",
+        bytes: 4921462112,
+        family: "huihui_ai/foundation-sec-abliterated",
+        extra: None,
     },
 ];
 impl Model {
@@ -218,7 +242,7 @@ fn install(
             copy_checked(file, &mut out, model.bytes, &digest, done)?;
         } else {
             let url = format!(
-                "https://registry.ollama.ai/v2/library/{}/blobs/sha256:{}",
+                "https://registry.ollama.ai/v2/{}/blobs/sha256:{}",
                 model.family, digest
             );
             let mut child = Command::new(r"C:\Windows\System32\curl.exe")

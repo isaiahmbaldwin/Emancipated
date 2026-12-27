@@ -1074,7 +1074,7 @@ impl App {
             ui.label(RichText::new(name).font(title(22.)));
             ui.add_space(4.);
             match d {
-                Dialog::Models=>self.models(ui,c),
+                Dialog::Models=>{ScrollArea::vertical().max_height(400.).show(ui,|ui|self.models(ui,c));}
                 Dialog::Install(i)=>{
                     let m=MODELS[i];
                     ui.label(format!("Choose the matching {} GGUF file ({}) or download it from the Ollama registry.",m.name,m.size()));

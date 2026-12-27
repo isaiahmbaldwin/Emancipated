@@ -155,14 +155,26 @@ fn escape(s: &str) -> String {
         .replace("<think>", "<\u{200b}think>")
         .replace("</think>", "<\u{200b}/think>")
 }
+// Tokens allowed for the thinking section. Zero at every effort means no reasoning mode.
+fn budget(model: usize, effort: usize) -> usize {
+    match model {
+        0 | 9 => [128, 512, 1536][effort],
+        1 | 7 => [0, 384, 1536][effort],
+        _ => 0,
+    }
+}
 fn prompt(turns: &[Turn], memory: &str) -> String {
     let latest = turns.last().unwrap();
     let phi = latest.model == 2;
+    let sec = latest.model == 9;
+    let thinks = budget(latest.model, 2) > 0;
     let mut p = String::new();
     let mut add = |role: &str, content: &str| {
         let text = escape(content);
         if phi {
             p.push_str(&format!("<|{role}|>{text}<|end|>"))
+        } else if sec {
+            p.push_str(&format!("<|begin_of_text|>{role}\n{text}<|end_of_text|>\n"))
         } else {
             p.push_str(&format!("<|im_start|>{role}\n{text}<|im_end|>\n"))
         }
@@ -172,7 +184,7 @@ fn prompt(turns: &[Turn], memory: &str) -> String {
         system.push_str("\nUser-provided preferences and background:\n");
         system.push_str(memory);
     }
-    if latest.model >= 2 {
+    if !thinks {
         system.push_str(
             [
                 " Answer concisely.",
@@ -190,12 +202,17 @@ fn prompt(turns: &[Turn], memory: &str) -> String {
     }
     if phi {
         p.push_str("<|assistant|>");
-    } else if latest.model >= 3 {
-        p.push_str("<|im_start|>assistant\n");
     } else {
-        p.push_str("<|im_start|>assistant\n<think>\n");
-        if latest.model == 1 && latest.effort == 0 {
-            p.push_str("\n</think>\n\n");
+        p.push_str(if sec {
+            "<|begin_of_text|>assistant\n"
+        } else {
+            "<|im_start|>assistant\n"
+        });
+        if thinks {
+            p.push_str("<think>\n");
+            if budget(latest.model, latest.effort) == 0 {
+                p.push_str("\n</think>\n\n");
+            }
         }
     }
     p
@@ -231,11 +248,7 @@ fn decode(ids: &mut [i32]) -> Result<(), String> {
 fn generate(job: &Job, send: impl Fn(Event)) -> Result<Event, String> {
     let last = job.turns.last().unwrap();
     let effort = last.effort;
-    let budget = match last.model {
-        0 => [128, 512, 1536][effort],
-        1 => [0, 384, 1536][effort],
-        _ => 0,
-    };
+    let budget = budget(last.model, effort);
     let max_answer = [1024, 2048, 3072][effort];
     let mut start = job.turns.len().saturating_sub(24);
     let mut tokens = loop {
@@ -353,10 +366,18 @@ mod tests {
         assert!(prompt(&[t.clone()], "custom").ends_with("<think>\n"));
         t.model = 2;
         assert!(prompt(&[t.clone()], "").ends_with("<|end|><|assistant|>"));
-        for model in 3..MODELS.len() {
+        for model in [3, 4, 5, 6, 8] {
             t.model = model;
             assert!(prompt(&[t.clone()], "").ends_with("<|im_start|>assistant\n"));
         }
+        t.model = 7;
+        assert!(prompt(&[t.clone()], "").ends_with("<|im_start|>assistant\n<think>\n"));
+        t.effort = 0;
+        assert!(prompt(&[t.clone()], "").ends_with("</think>\n\n"));
+        t.model = 9;
+        let p = prompt(&[t.clone()], "");
+        assert!(p.starts_with("<|begin_of_text|>system\n"));
+        assert!(p.ends_with("<|end_of_text|>\n<|begin_of_text|>assistant\n<think>\n"));
     }
     #[test]
     #[ignore = "GPU smoke test with downloaded files"]
@@ -364,7 +385,19 @@ mod tests {
         restrict_dlls();
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let gpu = init(root).unwrap();
-        for (model, effort) in [(0, 0), (0, 1), (1, 0), (1, 2), (2, 0), (3, 0), (4, 0)] {
+        for (model, effort) in [
+            (0, 0),
+            (0, 1),
+            (1, 0),
+            (1, 2),
+            (2, 0),
+            (3, 0),
+            (4, 0),
+            (7, 0),
+            (7, 1),
+            (8, 0),
+            (9, 0),
+        ] {
             let now = Instant::now();
             let backend = open(root, model, gpu).unwrap();
             println!("{} {backend} load {:?}", MODELS[model], now.elapsed());

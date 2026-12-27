@@ -1,4 +1,7 @@
 {
+  "models/foundation-sec-8b-abliterated.gguf": "001c7a46728c72aeb93a1f5393ddc27f5317f546f4afe2ec132bc367adfe7475",
+  "models/qwen2.5-coder-7b-abliterated.gguf": "3f77a775700ba9f211e46a69538e15ab9324609e02c7bd395a994c5d1c4139f6",
+  "models/qwen3-8b-abliterated.gguf": "6da140c19a3625dc4e98e57a2d87cab5b5613854402f1f389def4540037541ab",
   "models/qwen2.5-coder-7b.gguf": "60e05f2100071479f596b964f89f510f057ce397ea22f2833a0cfe029bfc2463",
   "models/qwen2.5-coder-LICENSE": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e",
   "models/smollm2-1.7b.gguf": "4d2396b16114669389d7555c15a1592aad584750310f648edad5ca8c4eccda17",
