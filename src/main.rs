@@ -21,8 +21,8 @@ use std::{
     },
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SW_RESTORE, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE,
-    WDA_NONE,
+    SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SetForegroundWindow, SetWindowDisplayAffinity,
+    ShowWindow, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
 use zeroize::Zeroize;
 
@@ -1684,9 +1684,7 @@ impl App {
             } else {
                 "Chat: text only, no tools, no network"
             });
-            if on == agent {
-                p.rect_filled(seg, 0, c.pick);
-            }
+            p.rect_filled(seg, 0, if on == agent { c.pick } else { c.page });
             outline(&p, seg, if resp.hovered() { c.accent } else { c.edge });
             p.text(
                 seg.center(),
@@ -1707,9 +1705,7 @@ impl App {
         } else {
             "Talk out loud, like a phone call. Speech stays on this PC"
         });
-        if on {
-            p.rect_filled(seg, 0, c.pick);
-        }
+        p.rect_filled(seg, 0, if on { c.pick } else { c.page });
         outline(&p, seg, if resp.hovered() { c.accent } else { c.edge });
         let color = match on {
             true => Color32::BLACK,
@@ -1722,6 +1718,7 @@ impl App {
         }
         let private = self.private.is_some();
         let toggle = rect(r.right() - 46., y, 46., 38.);
+        p.rect_filled(toggle, 0, c.page);
         let resp = control(ui, "incog", toggle, "", c);
         let color = match private {
             true => Color32::BLACK,
@@ -2245,6 +2242,11 @@ impl App {
         self.hold(false);
         let c = self.pal();
         let p = ui.painter().clone();
+        if self.agent_mode() {
+            // Fainter behind a conversation, which has to stay easy to read.
+            let talk = self.chat().is_some_and(|a| !a.turns.is_empty());
+            code_rain(ui, r, if talk { 0.07 } else { 0.17 }, c.accent);
+        }
         let w = (r.width() - 64.).min(860.);
         let x = r.center().x;
         let left = x - w / 2.;
@@ -2770,6 +2772,51 @@ fn handset(p: &egui::Painter, at: Pos2, down: bool, color: Color32) {
             [point(PI * a, 7.6), point(PI * a, 4.)],
             Stroke::new(3.8_f32, color),
         );
+    }
+}
+// Agent mode's backdrop: faint columns of code falling behind the page. Holds
+// still when another window is in front or Windows animations are turned off.
+fn code_rain(ui: &Ui, r: Rect, strength: f32, color: Color32) {
+    const CODE: &[u8] =
+        b"fn run(){let x=read(p)?;if ok{write(&f)}else{return Err(e)}}for i in 0..n{v[i]+=1;}";
+    const TAIL: usize = 14;
+    const STEP: f32 = 17.;
+    let ctx = ui.ctx();
+    let mut moving = 1i32;
+    unsafe {
+        let out = (&raw mut moving).cast();
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, out, 0);
+    }
+    if moving != 0 && ctx.input(|i| i.focused) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+    let time = if moving != 0 {
+        ctx.input(|i| i.time)
+    } else {
+        7.
+    };
+    let p = ui.painter().with_clip_rect(r);
+    let span = r.height() + STEP * TAIL as f32;
+    for col in 0..(r.width() / 26.) as usize {
+        // Any fixed scramble will do: every column has its own pace and start.
+        let seed = (col * 7919 + 131) % 997;
+        let pace = 28. + (seed % 46) as f64;
+        let head = ((time * pace + (seed * 13) as f64) % span as f64) as f32;
+        let row = (head / STEP) as usize;
+        for i in 0..TAIL.min(row + 1) {
+            let glyph = CODE[(seed + row - i) % CODE.len()] as char;
+            let fade = strength * (1. - i as f32 / TAIL as f32);
+            p.text(
+                pos2(
+                    r.left() + 13. + col as f32 * 26.,
+                    r.top() + (row - i) as f32 * STEP,
+                ),
+                Align2::CENTER_TOP,
+                glyph,
+                mono(13.),
+                color.gamma_multiply(fade),
+            );
+        }
     }
 }
 // The start of a name, for places with little room.
