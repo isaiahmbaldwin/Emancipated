@@ -1423,6 +1423,61 @@ mod tests {
         let l = h.lesson(&json!({"do":"click","x":5,"y":6}), false);
         assert_eq!(l, json!({"do":"click","on":"Save"}));
     }
+    #[test]
+    fn takes_requests_while_working_and_learns() {
+        let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (log, (go, wait)) = (heard.clone(), mpsc::channel::<()>());
+        let wait = Arc::new(Mutex::new(wait));
+        let make = move || {
+            let (log, wait, mut n) = (log.clone(), wait.clone(), 0);
+            Ok(Brain::local(Box::new(move |_, msgs, _, say| {
+                log.lock().unwrap().push(msgs.last().unwrap().text.clone());
+                n += 1;
+                let reply = match n {
+                    1 => {
+                        // The user adds something before this reply is over.
+                        wait.lock().unwrap().recv().unwrap();
+                        r#"{"do":"remember","text":"Likes blue"} {"do":"done"}"#
+                    }
+                    2 => r#"{"do":"wait","ms":1} {"do":"done","text":"Both done."}"#,
+                    3 => r#"{"do":"ask","text":"Which one?"}"#,
+                    _ => r#"{"do":"done"}"#,
+                };
+                say(reply);
+                Ok(reply.into())
+            })))
+        };
+        let learned = Arc::new(Mutex::new(Learned::default()));
+        let s = Session::begin(make, false, learned.clone(), true, || {});
+        let finish = || loop {
+            match s.events.recv_timeout(Duration::from_secs(20)).unwrap() {
+                Event::End { .. } => return,
+                Event::Error(e) => panic!("{e}"),
+                _ => {}
+            }
+        };
+        s.tell("Sort the blue folder", false);
+        while heard.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        s.tell("rename the red one", true);
+        go.send(()).unwrap();
+        finish();
+        assert!(heard.lock().unwrap()[1].contains("The user adds: rename the red one"));
+        s.tell("Sort the blue folder again", false);
+        finish();
+        let told = heard.lock().unwrap()[2].clone();
+        assert!(
+            told.contains("What worked for similar tasks before"),
+            "{told}"
+        );
+        s.tell("The second", false);
+        finish();
+        let l = learned.lock().unwrap();
+        assert_eq!(l.notes[0].text, "Likes blue");
+        assert_eq!(l.skills.len(), 1, "a question and its answer are no skill");
+        assert!(l.skills[0].task.contains("red one") && !l.skills[0].instant);
+    }
     // FREEDOM_BRAIN is a place in CLOUD, or the file name of a local model.
     #[test]
     #[ignore = "Drives the real desktop with the task in FREEDOM_TASK"]

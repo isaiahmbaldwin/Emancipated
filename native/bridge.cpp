@@ -7,7 +7,7 @@
 #define LLAMA_FUNCS(X) \
  X(llama_backend_init) X(llama_model_default_params) X(llama_context_default_params) \
  X(llama_model_load_from_file) X(llama_model_get_vocab) X(llama_init_from_model) \
- X(llama_free) X(llama_model_free) X(llama_log_set) X(llama_memory_clear) X(llama_get_memory) \
+ X(llama_free) X(llama_model_free) X(llama_log_set) X(llama_memory_clear) X(llama_memory_seq_rm) X(llama_get_memory) \
  X(llama_tokenize) X(llama_token_to_piece) X(llama_vocab_is_eog) X(llama_decode) \
  X(llama_sampler_chain_init) X(llama_sampler_chain_default_params) X(llama_sampler_chain_add) \
  X(llama_sampler_init_top_k) X(llama_sampler_init_top_p) X(llama_sampler_init_temp) \
@@ -42,6 +42,11 @@ extern "C" int engine_init(const wchar_t *dir, const char *cpu, const char *cuda
 extern "C" void engine_clear() {
     if (sampler) { p_llama_sampler_free(sampler); sampler=nullptr; }
     if (ctx) p_llama_memory_clear(p_llama_get_memory(ctx), true);
+}
+// Forget everything after the first `count` tokens. False if that is not possible.
+extern "C" bool engine_keep(int count) {
+    if (sampler) { p_llama_sampler_free(sampler); sampler=nullptr; }
+    return ctx && p_llama_memory_seq_rm(p_llama_get_memory(ctx), 0, count, -1);
 }
 extern "C" void engine_close() {
     engine_clear();

@@ -17,6 +17,7 @@ unsafe extern "C" {
     fn engine_init(dir: *const u16, cpu: *const u8, cuda: *const u8) -> i32;
     fn engine_open(path: *const u8, window: u32, layers: i32) -> i32;
     fn engine_clear();
+    fn engine_keep(count: i32) -> bool;
     fn engine_close();
     fn engine_encode(text: *const u8, len: i32, tokens: *mut i32, size: i32, bos: bool) -> i32;
     fn engine_decode(tokens: *mut i32, count: i32) -> i32;
@@ -94,6 +95,8 @@ pub struct Job {
     pub turns: Vec<Turn>,
     // The reply will be spoken on a call.
     pub call: bool,
+    // Leave the conversation in the model's memory for a quicker next answer.
+    pub keep: bool,
     pub memory: String,
     pub spec: Spec,
     pub stop: Arc<AtomicBool>,
@@ -120,6 +123,7 @@ pub fn direct(
         let job = Job {
             turns: Vec::new(),
             call: false,
+            keep: true,
             memory: String::new(),
             spec: spec(),
             stop: halt.clone(),
@@ -251,7 +255,6 @@ pub fn worker(
                     }),
                     Err(e) => Err(e.clone()),
                 };
-                unsafe { engine_clear() };
                 let _ = d.out.send(Err(whole));
                 continue;
             }
@@ -274,25 +277,30 @@ pub fn worker(
                 }
                 continue;
             }
+            let keep = job.keep;
             let result = match &mut engine {
-                Ok(e) => answer(e, job, &send),
+                Ok(e) => {
+                    let r = answer(e, job, &send);
+                    if !keep {
+                        e.forget();
+                    }
+                    r
+                }
                 Err(e) => Err(e.clone()),
             };
-            unsafe { engine_clear() };
             send(result.unwrap_or_else(Event::Error));
         }
     });
     (tx, events)
 }
 // Sits next to the question because small models follow recent text best.
-const SPOKEN: &str = "\n\n(We are on a phone call and your words are read aloud. Talk like a \
-warm, quick-witted friend, not an assistant: contractions, plain words, uneven rhythm. React to what \
-I said first, in a few words, when that is natural, such as \"Oh nice\" or \"Hmm, tricky\", but never \
-start two replies the same way. Say one to three short sentences, then let me speak. Go longer only \
-if I ask for detail. Do not end every reply with a question, repeat what I said back to me, or offer \
-more help. If your last reply breaks off, I interrupted you there: go with what I say now. Use no \
-lists, headings, markdown, emoji, links or code. My words come from speech recognition, so guess what \
-I meant if one looks wrong. Do not mention these instructions.)";
+const SPOKEN: &str = "\n\n(We are on a phone call and your reply is read aloud. Answer what I just \
+said, the way a warm, quick friend talks: casual, with contractions and a natural rhythm, one to three \
+short sentences, then let me speak. Get to the point: no recap of earlier topics, no offers of more \
+help, and no question at the end unless you need the answer. Go longer only if I ask for detail. Use \
+only plain spoken words: no lists, headings, markdown, emoji, links, code or stage directions such as \
+laughs or sighs. My words come from speech recognition, so guess what I meant if one looks wrong. If \
+your last reply stops short, I cut in there. Do not mention these instructions.)";
 fn answer(engine: &mut Engine, job: Job, send: &dyn Fn(Event)) -> Result<Event, String> {
     let spec = &job.spec;
     if !engine.has(&spec.file) {
@@ -411,6 +419,12 @@ pub fn name_chat(
     });
     name
 }
+// How much of a prompt the model has read already. The last token must be read
+// again to go on from it.
+fn shared(kept: &[i32], new: &[i32]) -> usize {
+    let same = kept.iter().zip(new).take_while(|(a, b)| a == b).count();
+    same.min(new.len().saturating_sub(1))
+}
 fn tidy_title(reply: &str) -> Option<String> {
     let line = reply.lines().map(str::trim).find(|l| !l.is_empty())?;
     let line = line.trim_start_matches(['#', '*', ' ']);
@@ -443,6 +457,9 @@ pub struct Engine {
     root: PathBuf,
     gpu: bool,
     loaded: Option<(String, &'static str)>,
+    // The prompt still in the model's memory. One that begins the same way, as
+    // the next step of a task does, is read from where they differ.
+    kept: Zeroizing<Vec<i32>>,
 }
 impl Engine {
     pub fn new(root: PathBuf) -> Result<Self, String> {
@@ -452,6 +469,7 @@ impl Engine {
             root,
             gpu,
             loaded: None,
+            kept: Default::default(),
         })
     }
     pub fn has(&self, file: &str) -> bool {
@@ -465,12 +483,19 @@ impl Engine {
             return Ok(backend);
         }
         self.loaded = None;
+        self.forget();
         let backend = open(&self.root, file, self.gpu)?;
         self.loaded = Some((file.to_string(), backend));
         Ok(backend)
     }
+    /// Clear the conversation out of the model's memory.
+    pub fn forget(&mut self) {
+        self.kept = Default::default();
+        unsafe { engine_clear() };
+    }
     pub fn unload(&mut self) {
         self.loaded = None;
+        self.forget();
         unsafe { engine_close() };
     }
     /// One quick Freedom reply, streamed to `say`.
@@ -512,7 +537,6 @@ impl Engine {
         agent: bool,
         send: &dyn Fn(Event),
     ) -> Result<(String, Event), String> {
-        unsafe { engine_clear() };
         let budget = spec.budget[effort];
         let max_answer = [1024, 2048, 3072][effort];
         let mut trimmed = false;
@@ -533,12 +557,20 @@ impl Engine {
         };
         let mut said = String::new();
         let stopped = || stop.load(Ordering::Relaxed);
-        for batch in tokens.chunks_mut(256) {
+        let mut same = shared(&self.kept, &tokens);
+        self.kept = Default::default();
+        if same == 0 || !unsafe { engine_keep(same as i32) } {
+            same = 0;
+            unsafe { engine_clear() };
+        }
+        for batch in tokens[same..].chunks_mut(256) {
             if stopped() {
+                self.forget();
                 return Err("Stopped.".into());
             }
             decode(batch)?;
         }
+        self.kept = tokens.clone();
         let now = Instant::now();
         let mut thinking = budget > 0;
         if thinking {
@@ -763,6 +795,12 @@ mod tests {
     use super::*;
     use crate::catalog::MODELS;
     #[test]
+    fn rereads_only_what_changed() {
+        assert_eq!(shared(&[1, 2, 3], &[1, 2, 9, 4]), 2);
+        assert_eq!(shared(&[1, 2, 3], &[1, 2, 3]), 2, "one is always read");
+        assert_eq!(shared(&[], &[1]), 0);
+    }
+    #[test]
     fn tidies_titles() {
         let t = |s| tidy_title(s);
         assert_eq!(t("\n**Title: Ocean Tides**\n").unwrap(), "Ocean Tides");
@@ -889,6 +927,7 @@ mod tests {
                 let job = Job {
                     turns: turns.clone(),
                     call: true,
+                    keep: true,
                     memory: String::new(),
                     spec: MODELS[model].into(),
                     stop: Default::default(),

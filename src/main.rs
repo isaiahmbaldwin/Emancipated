@@ -493,6 +493,7 @@ impl App {
             stop: self.stop.clone(),
             tools,
             call: self.voice.is_some(),
+            keep: self.voice.is_some() && self.private.is_none(),
             direct: None,
             cloud,
         };
@@ -536,6 +537,7 @@ impl App {
             let _ = self.tx.send(Job {
                 turns: Vec::new(),
                 call: true,
+                keep: false,
                 memory: String::new(),
                 spec: self.spec(self.model),
                 stop: Default::default(),
@@ -655,6 +657,7 @@ impl App {
         let _ = self.tx.send(Job {
             turns: Vec::new(),
             call: false,
+            keep: false,
             memory: String::new(),
             spec: empty,
             stop: Default::default(),

@@ -309,4 +309,23 @@ mod tests {
         assert_eq!(keys("ctrl+banana"), None);
         assert_eq!(keys(""), None);
     }
+    #[test]
+    #[ignore = "Draws on the screen and saves a screenshot to DRAW_SHOT"]
+    fn drawings_show() {
+        start(None);
+        draw(Draw::Circle, (700, 500), (34, 0), "Click here");
+        draw(Draw::Arrow, (1100, 300), (1400, 560), "Drag it here");
+        draw(Draw::Box, (1500, 400), (1900, 700), "This part");
+        draw(
+            Draw::Ask,
+            (0, 0),
+            (0, 0),
+            "Which account should I use, the work one or the personal one? Both are signed in.",
+        );
+        std::thread::sleep(Duration::from_millis(600));
+        let shot = Shot::take(1568).unwrap();
+        std::fs::write(std::env::var("DRAW_SHOT").unwrap(), &shot.jpeg).unwrap();
+        clear();
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
