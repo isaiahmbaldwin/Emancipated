@@ -1,10 +1,35 @@
 # Emancipated
 
-A Windows desktop chat app written in Rust with egui and a small native bridge to llama.cpp. Inference runs in the app process. No accounts, API keys, Ollama service, browser, cloud fallback or network listener are required. Freedom mode can optionally use a Claude or ChatGPT plan you already have.
+A private AI app for Windows. Chat, talk on a call, dictate, and let an AI work your PC, with models that run on your own computer. You can also connect the Claude or ChatGPT plan you already have.
+
+## Install
+
+You need 64-bit Windows 10 or 11. An NVIDIA card with 8 GB of memory is recommended. Without one, models run on the processor and are much slower.
+
+1. Download `Emancipated.zip` from [Releases](https://github.com/isaiahmbaldwin/Emancipated/releases) and choose **Extract All**.
+2. Double-click **Setup.cmd** and choose what to install:
+
+| Choice | Includes | Download | Free space needed |
+| --- | --- | ---: | ---: |
+| A | All 8 local models and the voices | about 32 GB | 38 GB |
+| B | Qwen3 8B and the voices | about 7 GB | 9 GB |
+| C | The app only. Add models inside it later | about 1.5 GB | 3 GB |
+
+3. Open **Emancipated** from the Start menu. You can then delete the extracted folder.
+
+If setup is interrupted, run it again and it continues. It installs for your Windows account only, in `%LOCALAPPDATA%\Programs\Emancipated`. Windows asks for administrator permission only if Microsoft's Visual C++ runtime is missing.
+
+**Is it safe?** Releases are built by [GitHub from this source](.github/workflows/release.yml). Setup gets the models and runtimes from their public sources and refuses any file whose SHA-256 does not match [assets.json](assets.json). The app is not code-signed, so Windows may say it does not recognize it. To check that a download was built here, run `gh attestation verify Emancipated.zip --repo isaiahmbaldwin/Emancipated`.
+
+## Where models come from
+
+- **On this PC.** Each model is a GGUF file in the `models` folder of the install. Open **Models** in the app to install one, install all, add any other GGUF from a file or link, or right-click one to remove it.
+- **Claude and ChatGPT.** They appear in the same menu if [Claude Code](https://claude.com/claude-code) or the ChatGPT app is installed and signed in on this PC. Emancipated starts that official program, which uses your own plan and limits. It never reads your sign-in. This is for personal use of your own plan. Each company's terms apply.
+- **They are kept apart.** Local models run inside the app and contact nobody. A Claude or ChatGPT model gets only what you send to it, its own earlier answers in that chat, and tool results in Agent mode. It never gets your Memory note, Incognito chats, exchanges with local models, or what Freedom learned with a local model.
 
 ## Use
 
-Open **Emancipated** from Start. **Help** at the bottom of the sidebar explains every feature inside the app. Choose a model in the top left, enter a prompt, and press Enter. Shift+Enter adds a line, Esc stops generation, and Ctrl+N starts a fresh chat in the current mode. Retry replaces the last answer using the current model and effort. Select a chat in the sidebar to resume, rename or delete it. Search covers titles, questions and replies.
+Open **Emancipated** from Start. **Help** at the bottom of the sidebar explains every feature inside the app. Choose a model next to Effort in the message box, enter a prompt, and press Enter. Shift+Enter adds a line, Esc stops generation, and Ctrl+N starts a fresh chat in the current mode. Retry replaces the last answer using the current model and effort. Select a chat in the sidebar to resume it, or right-click it to rename or delete it. The model that answers first also names the chat. The logo opens a new chat. The microphone under the message box turns speech into text for you to check and send. Search covers titles, questions and replies.
 
 | Local model | Approximate file size | Quick | Balanced | Deep |
 | --- | ---: | --- | --- | --- |
@@ -23,7 +48,7 @@ Only one model is loaded at a time. It stays warm for three minutes after a requ
 
 ## Agent mode
 
-Each chat has a **Chat / Agent** switch under the message box. Chat mode is text only. In Agent mode the model can use tools on this PC: `run` (a Windows command), `read`, `write`, `list`, `cd`, `search` and `web`. Every step appears in the conversation with its result. The mode and working folder are saved with the chat. It starts in your home folder. Ask the agent to change folders if you want another one.
+Each chat has a **Chat / Agent** switch at the top. Chat mode is text only. In Agent mode the model can use tools on this PC: `run` (a Windows command), `read`, `write`, `list`, `cd`, `search` and `web`. Every step appears in the conversation with its result. The mode and working folder are saved with the chat. It starts in your home folder. Ask the agent to change folders if you want another one.
 
 By default the agent asks before each command, file write, web search and page fetch, and before opening network (`\\server`) paths. The card shows the full command or file content. Choose **Approve**, **Deny** or **Always this session**, which lasts until you switch chats or close the app. **Settings** has an **Autonomous** option that never asks. A local model can delete or overwrite files by mistake, and a page it reads could mislead it, so keep confirmation on for anything you cannot undo.
 
@@ -31,7 +56,9 @@ By default the agent asks before each command, file write, web search and page f
 
 ## Freedom mode
 
-**Freedom** in the sidebar, or **Ctrl + Shift + Space** while the app is running, turns the window into a small bar above your other apps. Type or say a task and it works in your real apps: it looks at the screen, uses the mouse and keyboard, opens apps and sites, reads and writes files, runs commands, and can point at things to teach you. Actions start as soon as the model has written each one. You can add instructions while it works.
+**Freedom** in the sidebar, or **Ctrl + Shift + Space** while the app is running, turns the window into a small bar above your other apps. Type or say a task and it works in your real apps: it looks at the screen, uses the mouse and keyboard, opens apps and sites, reads and writes files, and runs commands. Actions start as soon as the model has written each one. Keep talking while it works, and what you add is done next. It never speaks. It shows, tells and asks with arrows, circles and notes drawn on the screen.
+
+It learns. What worked and what you prefer is saved in your encrypted library, so repeated tasks go faster, and simple ones such as opening an app run without a model at all. The Freedom window lists what it learned and can forget it.
 
 | What runs it | Sees | Where data goes |
 | --- | --- | --- |
@@ -43,7 +70,7 @@ The cloud choices start the official Claude Code or Codex program already instal
 
 - **Approval** is needed before commands, file writes, web tools, sending, buying, deleting, installing, or closing a window you did not ask to close. Button names and the model's own judgment decide what counts, so a risky click can be missed. **Autonomous** in Settings removes every question.
 - **You come first.** Moving the mouse or typing pauses it. Esc twice within a second, STOP, or saying "stop" ends the task. Input hooks run only during a task and note the time of your input and the Esc key, never what you type.
-- The conversation is kept in memory only and is gone when you leave. Freedom is off in Incognito.
+- The conversation is gone when you leave. Only what it learned is kept. Freedom is off in Incognito.
 - It cannot control programs running as administrator or the Windows permission screen, and it sees a picture per step, not live video.
 
 ## Use it from other AI tools
@@ -52,13 +79,13 @@ The cloud choices start the official Claude Code or Codex program already instal
 
 ## Calls
 
-**Call** under the message box starts a phone-style conversation with any model. A dot fills the page and moves with whoever is talking. Replies are short and conversational, and start playing as soon as the first sentence is ready. Hanging up leaves the whole call in the chat.
+The phone under the message box starts a phone-style conversation with any model. A dot fills the page and moves with whoever is talking. Replies are short and conversational, and start playing as soon as the first sentence is ready. Hanging up leaves the whole call in the chat.
 
-- **Hands-free** keeps the microphone open during the call. Pause for about 0.6 seconds and it answers. Talk over it, click the dot or press Esc to interrupt.
+- **Hands-free** keeps the microphone open during the call. It answers as soon as you finish a sentence and waits longer if you seem to be mid-thought. Talk over it, click the dot or press Esc to interrupt. A quick "yeah" or "okay" does not interrupt.
 - **Push to talk** records only while you hold F2 or the button.
 - Ten natural voices, American and British, are in **Settings** and on the call screen. Choosing one plays a sample.
 
-The first call downloads [Whisper base.en](https://huggingface.co/ggerganov/whisper.cpp) (148 MB) and [Kokoro 82M](https://huggingface.co/hexgrad/Kokoro-82M) (350 MB), both pinned by size and SHA-256. After that, calls work offline. Both run on the CPU, so they take no graphics memory from the chat model. Audio stays in memory and is never written to disk. There is no echo cancellation: the app learns how loudly the microphone hears its own voice and listens for something louder, so interrupting is most reliable with headphones. Calls use Quick effort. Agent approvals always need a click.
+Setup choices A and B include the speech models. Otherwise the first call downloads [Whisper base.en](https://huggingface.co/ggerganov/whisper.cpp) (148 MB) and [Kokoro 82M](https://huggingface.co/hexgrad/Kokoro-82M) (350 MB), both pinned by size and SHA-256. After that, calls work offline. Both run on the CPU, so they take no graphics memory from the chat model. Audio stays in memory and is never written to disk. Windows echo cancellation removes the voice of the app from the microphone. Interrupting is still most reliable with headphones. Calls use Quick effort. Agent approvals always need a click.
 
 ## Uncensored models
 
@@ -66,13 +93,13 @@ The three Uncensored models are community abliterated builds published by huihui
 
 ## Model manager
 
-Open **Models** in the sidebar or click the current model above the chat. Eight models are included in the installation. Two more, Qwen2.5 1.5B and Qwen2.5 7B, can be installed separately. The catalog uses fixed releases and prompt formats. It does not support arbitrary GGUFs or custom URLs.
+Open **Models** in the sidebar or click the current model in the message box. The full setup includes eight models. Two more, Qwen2.5 1.5B and Qwen2.5 7B, can be installed there. Catalog models are fixed releases checked by SHA-256. **Add a model** takes any GGUF file or link and cannot check it, so add only files you trust.
 
 1. Choose **Install +** on an available model in a regular session.
 2. Choose **Local file** to select the matching GGUF on disk, or **Download** to request that release from the Ollama registry. The download uses Windows curl over HTTPS and shares your IP address and the requested file identifier with the registry and its distribution hosts. Chat content is never supplied to curl.
 3. Leave the app open until the size and SHA-256 checks finish. Choose **Select** to use the model. Insufficient disk space, a different quantization or a corrupted file will prevent installation.
 
-Installed models work without internet access. Incognito only shows installed choices. Normal and incognito sessions use the same model weights and separate message histories. The light and dark palettes, Archivo display text, Inter body text and Cascadia Mono controls follow Passivity’s Ask AI page.
+Installed models work without internet access. Incognito only shows installed choices. Normal and incognito sessions use the same model weights and separate message histories.
 
 ## Command-line agent
 
@@ -92,13 +119,13 @@ The models are abliterated and the CLI adds no content filter, so it will attemp
 
 - Normal chats, titles, preferences and optional memory are serialized locally. [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) protects the library for the current Windows account. Files live under `%LOCALAPPDATA%\Emancipated`. The temporary file is encrypted before it is written. The app saves on submission and completion. Unexpected termination during streaming may lose a partial answer.
 - **Memory** is a user-edited note, up to 1,200 characters. It accompanies every regular request. Clearing it does not remove earlier chats. The app never automatically extracts memories.
-- **Incognito** uses a separate in-memory conversation and ignores saved notes and chats. Copy and Cut are disabled in this mode. Starting a new chat, exiting the mode or closing the app discards that session. The app requests [Windows capture exclusion](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity) in this mode. There is no guarantee against other screen capture tools, page files, crash dumps, keyloggers, administrators or software running as you. Agent actions in incognito are not logged by the app, but the files they write, the commands they run and the sites they contact are outside its control. A second instance or an unreadable vault causes a temporary-only session.
-- The interface renders text without fetching remote content. There is no telemetry or automatic updates, and no online inference unless you choose Claude or ChatGPT in Freedom mode, which then receives your screen and requests. Model output is acted on only in Agent and Freedom modes. Normal-mode clipboard copies can be retained or synced by Windows. Review Windows settings and backup policies as appropriate. File deletion is not secure erasure.
+- **Incognito** (the sunglasses at the top right) uses a separate in-memory conversation and ignores saved notes and chats. Copy and Cut are disabled in this mode. Starting a new chat, exiting the mode or closing the app discards that session. The app requests [Windows capture exclusion](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity) in this mode. There is no guarantee against other screen capture tools, page files, crash dumps, keyloggers, administrators or software running as you. Agent actions in incognito are not logged by the app, but the files they write, the commands they run and the sites they contact are outside its control. A second instance or an unreadable vault causes a temporary-only session.
+- The interface renders text without fetching remote content. There is no telemetry or automatic updates, and no online inference unless you choose a Claude or ChatGPT model, which then receives those messages and, in Freedom mode, your screen. Model output is acted on only in Agent and Freedom modes. Normal-mode clipboard copies can be retained or synced by Windows. Review Windows settings and backup policies as appropriate. File deletion is not secure erasure.
 - Model files, executable dependencies, build outputs and local data are excluded from Git. The setup scripts contact public distribution services for downloads. No chat data is needed for setup. Treat the install folder and source of native libraries and weights as trusted. Do not replace them with unverified files.
 
-## Build and install
+## Build from source
 
-Use Windows x64, a recent Rust stable MSVC toolchain, Visual Studio C++ Build Tools with the Windows SDK, PowerShell 7 and curl.exe. For GPU acceleration use a CUDA 13.5 compatible NVIDIA driver. Allow roughly 37 GB of free space plus build caches, more when hard links are unavailable. Tested on an RTX 3070 Ti with 8 GB VRAM.
+Use Windows x64, a recent Rust stable MSVC toolchain, Visual Studio C++ Build Tools with the Windows SDK, and PowerShell. For GPU acceleration use a CUDA 13.5 compatible NVIDIA driver. Allow roughly 37 GB of free space plus build caches, more when hard links are unavailable. Tested on an RTX 3070 Ti with 8 GB VRAM.
 
 From the repository directory in PowerShell run
 
@@ -138,4 +165,10 @@ Open [style-kit/index.html](style-kit/index.html) in a browser for the app's col
 
 [llama.cpp b13735](https://github.com/ggml-org/llama.cpp/releases/tag/b13735) supplies the matching headers and runtime. [whisper.cpp b5907](https://github.com/ggml-org/whisper.cpp/releases/tag/b5907) supplies speech recognition in `runtime/whisper`. [sherpa-onnx v2.0.4](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4) with ONNX Runtime runs the Kokoro voices from `runtime/voice`. Models are standard quantized releases of [Qwen3 8B](https://huggingface.co/Qwen/Qwen3-8B), [Qwen3 4B Thinking](https://huggingface.co/Qwen/Qwen3-4B-Thinking-2507), [Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct), [Qwen2.5-Coder 7B Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct) and [SmolLM2 1.7B Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct). The uncensored builds are [qwen3-abliterated](https://ollama.com/huihui_ai/qwen3-abliterated), [qwen2.5-coder-abliterate](https://ollama.com/huihui_ai/qwen2.5-coder-abliterate) and [foundation-sec-abliterated](https://ollama.com/huihui_ai/foundation-sec-abliterated), the last based on [Foundation-Sec-8B](https://huggingface.co/fdtn-ai/Foundation-Sec-8B). Upstream licenses are installed alongside the models. The registry lists the same Apache 2.0 text for all three uncensored builds as for Qwen.
 
-[Archivo](fonts/archivo-OFL.txt) and [Inter](fonts/inter-OFL.txt) are embedded under the SIL Open Font License. Their static weights were instantiated from the variable files used by Passivity. Cascadia Mono is read from the local Windows font directory when available.
+[Archivo](fonts/archivo-OFL.txt) and [Inter](fonts/inter-OFL.txt) are embedded under the SIL Open Font License. Their static weights were made from the variable fonts. Cascadia Mono is read from the local Windows font directory when available.
+
+## License
+
+Emancipated is under the [MIT License](LICENSE). Models, runtimes and fonts keep their own licenses, linked above. Check a model's license before commercial use.
+
+To report a security problem, use **Report a vulnerability** on the repository's Security tab rather than a public issue.

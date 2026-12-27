@@ -1,5 +1,6 @@
 {
   "models/foundation-sec-8b-abliterated.gguf": "001c7a46728c72aeb93a1f5393ddc27f5317f546f4afe2ec132bc367adfe7475",
+  "models/ggml-base.en.bin": "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002",
   "models/phi4-mini-LICENSE": "fa8235e5b48faca34e3ca98cf4f694ef08bd216d28b58071a1f85b1d50cb814d",
   "models/phi4-mini.gguf": "3c168af1dea0a414299c7d9077e100ac763370e5a98b3c53801a958a47f0a5db",
   "models/qwen2.5-coder-7b-abliterated.gguf": "3f77a775700ba9f211e46a69538e15ab9324609e02c7bd395a994c5d1c4139f6",

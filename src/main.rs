@@ -1669,48 +1669,54 @@ impl App {
 
     fn bar(&mut self, ui: &mut Ui, r: Rect) {
         let c = self.pal();
-        let (x, y) = (r.left(), r.top());
-        // Model selector grows to fit the name so long titles never clip.
-        let name = self.model_name(self.model).to_uppercase();
-        let text_w = ui
-            .painter()
-            .layout_no_wrap(name.clone(), mono(12.5), c.ink)
-            .size()
-            .x;
-        let model = rect(x, y, (text_w + 56.).max(150.), 38.);
-        if control(ui, "models", model, &name, c).clicked() {
-            self.find_clouds();
-            self.dialog = Some(Dialog::Models);
-        }
-        let v = model.right_center() - vec2(15., 0.);
-        ui.painter().add(Shape::line(
-            vec![v - vec2(4., 2.), v + vec2(0., 2.), v + vec2(4., -2.)],
-            Stroke::new(1.4_f32, c.accent),
-        ));
-        let private = self.private.is_some();
-        let toggle = rect(r.right() - 128., y, 128., 38.);
-        let resp = control(
-            ui,
-            "incog",
-            toggle,
-            if private {
-                "EXIT INCOGNITO"
+        let y = r.top();
+        // CHAT | AGENT, saved per chat.
+        let agent = self.agent_mode();
+        let p = ui.painter().clone();
+        let mut x = r.center().x - 72.;
+        for (label, on, w) in [("CHAT", false, 72.), ("AGENT", true, 72.)] {
+            let seg = rect(x, y, w, 38.);
+            let resp = mouse(ui, ("mode", on), seg).on_hover_text(if on {
+                "Agent: can use files, commands and the web on this PC"
             } else {
-                "INCOGNITO"
-            },
-            c,
-        );
-        if private {
-            outline(ui.painter(), toggle, c.accent);
+                "Chat: text only, no tools, no network"
+            });
+            if on == agent {
+                p.rect_filled(seg, 0, c.pick);
+            }
+            outline(&p, seg, if resp.hovered() { c.accent } else { c.edge });
+            p.text(
+                seg.center(),
+                Align2::CENTER_CENTER,
+                label,
+                mono(12.5),
+                if on == agent { Color32::BLACK } else { c.dim },
+            );
+            if resp.clicked() && !self.busy {
+                self.set_agent(on);
+            }
+            x += w - 1.;
         }
+        let private = self.private.is_some();
+        let toggle = rect(r.right() - 46., y, 46., 38.);
+        let resp = control(ui, "incog", toggle, "", c);
+        let color = match private {
+            true => Color32::BLACK,
+            false if resp.hovered() => c.accent,
+            false => c.ink,
+        };
+        if private {
+            p.rect_filled(toggle, 0, c.accent);
+        }
+        sunglasses(&p, toggle.center(), color);
         let tip = if self.busy {
             "Stop generating first"
         } else if self.vault.is_none() {
             "Chat storage unavailable"
         } else if private {
-            "Discard this conversation"
+            "Leave incognito and discard this conversation"
         } else {
-            "Start a private chat"
+            "Incognito: a private chat that is never saved"
         };
         if resp.on_hover_text(tip).clicked() && self.vault.is_some() {
             self.switch(ui.ctx(), !private, None);
@@ -1780,17 +1786,41 @@ impl App {
                 }
             });
         let y = r.bottom() - 27.;
-        let wide = r.width() > 646.;
-        if wide {
-            p.text(
-                pos2(r.left() + 16., y),
-                Align2::LEFT_CENTER,
-                "EFFORT",
-                mono(12.),
-                c.dim,
-            );
+        let wide = r.width() > 760.;
+        // The model, shortened if its name does not fit beside the rest.
+        let name = self.model_name(self.model).to_uppercase();
+        let size = |s: &str| p.layout_no_wrap(s.into(), mono(12.), c.ink).size().x;
+        let room = r.width() - if wide { 520. } else { 380. };
+        let mut shown = name.clone();
+        while size(&shown) > room && shown.pop().is_some() {}
+        if shown != name {
+            shown.push('…');
         }
-        let line = rect(r.left() + if wide { 74. } else { 16. }, y - 14., 111., 28.);
+        let model = rect(r.left() + 12., y - 15., size(&shown) + 38., 30.);
+        let resp = mouse(ui, "models", model).on_hover_text("Choose the model");
+        let color = if resp.hovered() { accent } else { c.ink };
+        outline(&p, model, if resp.hovered() { accent } else { c.edge });
+        p.text(
+            model.left_center() + vec2(10., 0.),
+            Align2::LEFT_CENTER,
+            shown,
+            mono(12.),
+            color,
+        );
+        let v = model.right_center() - vec2(14., 0.);
+        p.add(Shape::line(
+            vec![v - vec2(4., 2.), v + vec2(0., 2.), v + vec2(4., -2.)],
+            Stroke::new(1.4_f32, accent),
+        ));
+        if resp.clicked() {
+            self.find_clouds();
+            self.dialog = Some(Dialog::Models);
+        }
+        let x = model.right() + 16.;
+        if wide {
+            p.text(pos2(x, y), Align2::LEFT_CENTER, "EFFORT", mono(12.), c.dim);
+        }
+        let line = rect(x + if wide { 58. } else { 0. }, y - 14., 111., 28.);
         let resp = ui
             .interact(line, ui.id().with("effort"), Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -1830,32 +1860,7 @@ impl App {
                 accent,
             );
         }
-        // CHAT | AGENT, saved per chat.
-        let mut x = line.right() + if wide { 84. } else { 14. };
-        for (label, on, w) in [("CHAT", false, 52.), ("AGENT", true, 58.)] {
-            let seg = rect(x, y - 15., w, 30.);
-            let resp = mouse(ui, ("mode", on), seg).on_hover_text(if on {
-                "Agent: can use files, commands and the web on this PC"
-            } else {
-                "Chat: text only, no tools, no network"
-            });
-            if on == agent {
-                p.rect_filled(seg, 0, c.pick);
-            }
-            outline(&p, seg, if resp.hovered() { accent } else { c.edge });
-            p.text(
-                seg.center(),
-                Align2::CENTER_CENTER,
-                label,
-                mono(12.),
-                if on == agent { Color32::BLACK } else { c.dim },
-            );
-            if resp.clicked() && !self.busy {
-                self.set_agent(on);
-            }
-            x += w - 1.;
-        }
-        let seg = rect(x + 9., y - 15., 84., 30.);
+        let seg = rect(r.right() - 188., y - 15., 38., 30.);
         let on = self.voice.is_some();
         let resp = mouse(ui, "voice", seg).on_hover_text(if on {
             "Hang up"
@@ -1866,13 +1871,12 @@ impl App {
             p.rect_filled(seg, 0, c.pick);
         }
         outline(&p, seg, if resp.hovered() { accent } else { c.edge });
-        p.text(
-            seg.center(),
-            Align2::CENTER_CENTER,
-            if on { "END CALL" } else { "CALL" },
-            mono(12.),
-            if on { Color32::BLACK } else { c.dim },
-        );
+        let color = match on {
+            true => Color32::BLACK,
+            false if resp.hovered() => accent,
+            false => c.dim,
+        };
+        handset(&p, seg.center(), on, color);
         if resp.clicked() {
             self.toggle_voice(&ctx);
         }
@@ -1918,15 +1922,6 @@ impl App {
             self.toggle_mic(&ctx);
         }
         let button = rect(r.right() - 96., r.bottom() - 46., 88., 38.);
-        if r.width() > 880. {
-            p.text(
-                button.left_center() - vec2(16., 0.),
-                Align2::RIGHT_CENTER,
-                "Enter sends, Shift + Enter starts a new line",
-                FontId::proportional(12.),
-                c.dim,
-            );
-        }
         let send = mouse(ui, "send", button).on_hover_text(if self.busy {
             "Stop · Esc"
         } else {
@@ -2593,7 +2588,7 @@ impl App {
                 Dialog::Delete=>{ui.label("This removes the conversation from your encrypted library. This action cannot be undone.");}
                 Dialog::About=>{
                     ui.label(text("LOCAL INFERENCE",12.,c.accent).font(mono(12.)));
-                    ui.label("Models run in this process with no server, remote inference or telemetry. The one exception is Freedom mode with Claude or ChatGPT, if you choose it, which sends your screen and requests to that company. Otherwise the network is used only for downloads you start and for what Agent and Freedom modes do: web searches, page fetches and any command or app that goes online.");
+                    ui.label("Local models run in this process with no server and no telemetry. If you pick a Claude or ChatGPT model, your messages to it, and in Freedom mode your screen, go to that company under your own account. Otherwise the network is used only for downloads you start and for what Agent and Freedom modes do: web searches, page fetches and any command or app that goes online.");
                     ui.label(text("PRIVACY",12.,c.accent).font(mono(12.)));
                     ui.label("Regular chats and memory are encrypted for your Windows account in %LOCALAPPDATA%\\Emancipated.");
                     ui.label(text("Other programs running as you may access saved data. Incognito skips the library. Windows paging, screen capture and crash dumps are outside the app’s control.",14.,c.dim));
@@ -2656,14 +2651,18 @@ fn first_title(q: &str) -> String {
     words.join(" ").chars().take(60).collect()
 }
 
-const GUIDE: [(&str, &str); 11] = [
+const GUIDE: [(&str, &str); 13] = [
     (
         "CHAT",
-        "Type a message and press **Enter**. **Shift + Enter** adds a line, **Esc** stops a reply, spoken or written, and **Ctrl + N** starts a new chat. The **Effort** slider trades speed for longer thinking and answers. **Retry** replaces the last reply. Past chats are in the sidebar, where you can search, rename or delete them.",
+        "Type a message and press **Enter**. **Shift + Enter** adds a line, **Esc** stops a reply, spoken or written, and **Ctrl + N** starts a new chat. The **Effort** slider trades speed for longer thinking and answers. **Retry** replaces the last reply. Past chats are in the sidebar, where you can search them. Right-click one to rename or delete it. Each chat is named by the model that answered it. Click the logo for a new chat.",
+    ),
+    (
+        "DICTATION",
+        "Press the microphone under the message box and talk. Press it again to stop. Your words appear in the box, where you can fix them before you press **Send**. Speech is turned into text on this PC and never saved.",
     ),
     (
         "AGENT MODE",
-        "Switch a chat from **Chat** to **Agent** under the message box, then describe a task. The agent works in steps and shows each one with its result. It starts in your home folder. To work elsewhere, ask it to change to that folder.\n\nIts tools:\n`run`  runs a Windows command\n`read`  reads a text file\n`write`  creates or replaces a file\n`list`  lists a folder\n`cd`  changes the working folder\n`search`  searches the web\n`web`  reads a web page",
+        "Switch a chat from **Chat** to **Agent** at the top, then describe a task. The agent works in steps and shows each one with its result. It starts in your home folder. To work elsewhere, ask it to change to that folder.\n\nIts tools:\n`run`  runs a Windows command\n`read`  reads a text file\n`write`  creates or replaces a file\n`list`  lists a folder\n`cd`  changes the working folder\n`search`  searches the web\n`web`  reads a web page",
     ),
     (
         "CONFIRM OR AUTONOMOUS",
@@ -2671,7 +2670,7 @@ const GUIDE: [(&str, &str); 11] = [
     ),
     (
         "FREEDOM MODE",
-        "**Freedom** in the sidebar, or **Ctrl + Shift + Space** from anywhere while the app is open, lets a model work in your real apps. It sees the screen and uses the mouse and keyboard, opens apps and sites, handles files and runs commands. It can also point at things on screen to show you how to do something.\n\nThe window becomes a small bar that stays on top. Type a task and press **Go**, or press **Voice** to talk. Add more while it works. Move the mouse or type to pause it. Press **Esc** twice, press **Stop** or say “stop” to stop it.\n\nIt asks before it runs a command, writes a file, sends, buys, deletes, installs or closes something you did not ask to close. It can misjudge what a button does, so save your work first and watch it. **Autonomous** in **Settings** turns the questions off.\n\nChoose what runs it. **Claude** and **ChatGPT** use the plans you are signed in to on this PC, count toward their limits, and receive pictures of your screen. **Local models** keep everything here but only manage simple tasks. It cannot control apps running as administrator or Windows permission screens.",
+        "**Freedom** in the sidebar, or **Ctrl + Shift + Space** from anywhere while the app is open, lets a model work in your real apps. It sees the screen and uses the mouse and keyboard, opens apps and sites, handles files and runs commands. It works silently. When it needs to show, tell or ask you something, it draws arrows, circles and notes on your screen.\n\nThe window becomes a small bar that stays on top. Type a task and press **Go**, or turn on **Mic** and say it. Keep talking while it works: what you add is done next. Move the mouse or type to pause it. Press **Esc** twice, press **Stop** or say “stop” to stop it.\n\nIt learns. What worked and what you prefer is saved on this PC, so a repeated task goes faster. Say “no” or “undo” right after a task to make it forget that one. The Freedom window lists everything it learned, with a **Forget** button. What it learned with a local model is never shown to Claude or ChatGPT.\n\nIt asks before it runs a command, writes a file, sends, buys, deletes, installs or closes something you did not ask to close. It can misjudge what a button does, so save your work first and watch it. **Autonomous** in **Settings** turns the questions off.\n\nChoose what runs it. **Claude** and **ChatGPT** use the plans you are signed in to on this PC, count toward their limits, and receive pictures of your screen. **Local models** keep everything here but only manage simple tasks. It cannot control apps running as administrator or Windows permission screens.",
     ),
     (
         "OTHER AI TOOLS",
@@ -2679,23 +2678,27 @@ const GUIDE: [(&str, &str); 11] = [
     ),
     (
         "INTERNET",
-        "Only Agent and Freedom modes go online. A search sends your query to DuckDuckGo and, if that finds nothing, to Wikipedia. Reading a page contacts that site. Commands the agent runs may also use the network. Chat models always run on this PC. Only Freedom can use Claude or ChatGPT, if you choose them.",
+        "Local chats stay on this PC. Agent and Freedom modes can go online. A search sends your query to DuckDuckGo and, if that finds nothing, to Wikipedia. Reading a page contacts that site. Commands the agent runs may also use the network. Claude and ChatGPT models work over the internet, and only when you pick them.",
     ),
     (
         "CALLS AND VOICES",
-        "Press **Call** under the message box and just talk, like a phone call. Replies are short and spoken in a natural voice, and the model hears you again as soon as it finishes. Talk over it, or click the dot, to interrupt. **Mute** pauses the microphone. The whole call is written into the chat when you hang up. The first call downloads the speech models.\n\nPick one of ten voices from the call screen or **Settings**; choosing one plays a sample. **Settings** also has **Push to talk**, which records only while you hold **F2** or the button. Headphones work best, because loud speakers can drown you out.\n\nAgent chats work on calls too, but approvals always need a click. Calls are in English. Audio is never saved or sent anywhere.",
+        "Press the **phone** under the message box and just talk, like a phone call. Replies are short and spoken in a natural voice, and it answers as soon as you finish. Just talk over it to interrupt, or click the dot. A quick “yeah” or “okay” does not stop it. **Mute** pauses the microphone. The whole call is written into the chat when you hang up. The first call downloads the speech models.\n\nPick one of ten voices from the call screen or **Settings**; choosing one plays a sample. **Settings** also has **Push to talk**, which records only while you hold **F2** or the button. The app filters its own voice out of the microphone, but headphones still work best.\n\nAgent chats work on calls too, but approvals always need a click. Calls are in English. Audio is never saved or sent anywhere, though with a Claude or ChatGPT model the words go to that company.",
     ),
     (
         "INCOGNITO",
-        "**Incognito** turns the app purple and keeps the chat in memory only. Saved notes, history and copying are off, and the window asks Windows to block screen capture. Leaving discards the chat. In Agent mode, files it writes and sites it visits still leave traces outside the app.",
+        "The **sunglasses** at the top right start an incognito chat. It turns the app purple and keeps the chat in memory only. Saved notes, history and copying are off, and the window asks Windows to block screen capture. Leaving discards the chat. In Agent mode, files it writes and sites it visits still leave traces outside the app.",
     ),
     (
         "MEMORY",
         "**Memory** in the sidebar is a note you write about yourself or your preferences. It is added to every regular chat. The app never writes to it. Clear it and save to forget.",
     ),
     (
+        "CLAUDE AND CHATGPT",
+        "The model menu, next to **Effort**, lists Claude and ChatGPT models if Claude Code or the ChatGPT app is installed and signed in on this PC. They use your own plan and count toward its limits. Emancipated never sees your password.\n\nThey receive only what you send them and what they answered in that chat, plus tool results in Agent mode. They never see **Memory**, Incognito chats, or anything you said to a local model. Local models never contact them.",
+    ),
+    (
         "MODELS",
-        "Open **Models** to switch or install. Catalog models download with one click and are verified. **Add a model** accepts any GGUF file or link, so only add files you trust, and pick the matching prompt format. Bigger models answer better but need more graphics memory.",
+        "Open **Models** to switch or install. Catalog models download with one click and are verified, and **Install all** gets every one. Right-click an installed model to remove it. **Add a model** accepts any GGUF file or link, so only add files you trust, and pick the matching prompt format. Bigger models answer better but need more graphics memory.",
     ),
     (
         "UNCENSORED MODELS",
@@ -2708,6 +2711,46 @@ fn guide(ui: &mut Ui, c: Palette) {
         message(ui, body, c);
         ui.add_space(10.);
     }
+}
+// A telephone handset: tilted to call, lying flat to hang up.
+fn handset(p: &egui::Painter, at: Pos2, down: bool, color: Color32) {
+    use std::f32::consts::PI;
+    let (turn, at) = if down {
+        (0., at + vec2(0., 5.))
+    } else {
+        (-0.75 * PI, at + vec2(3., -3.))
+    };
+    let point =
+        |a: f32, r: f32| at + egui::emath::Rot2::from_angle(turn) * vec2(a.cos() * r, a.sin() * r);
+    let arc = (0..=12).map(|i| point(PI * (1.08 + 0.84 * i as f32 / 12.), 9.));
+    p.add(Shape::line(arc.collect(), Stroke::new(2.5_f32, color)));
+    for a in [1.08, 1.92] {
+        p.line_segment(
+            [point(PI * a, 10.2), point(PI * a, 5.2)],
+            Stroke::new(5_f32, color),
+        );
+    }
+}
+// Sunglasses, for incognito.
+fn sunglasses(p: &egui::Painter, at: Pos2, color: Color32) {
+    let pen = Stroke::new(2_f32, color);
+    for side in [-1., 1.] {
+        let lens = [
+            (-5.5, -4.),
+            (5.5, -4.),
+            (5.2, 1.5),
+            (3., 5.),
+            (-3., 5.),
+            (-5.2, 1.5),
+        ];
+        let lens = lens.map(|(x, y)| at + vec2(side * 7. + x, y));
+        p.add(Shape::convex_polygon(lens.into(), color, Stroke::NONE));
+        p.line_segment(
+            [at + vec2(side * 12., -3.), at + vec2(side * 15., -6.)],
+            pen,
+        );
+    }
+    p.line_segment([at + vec2(-2.5, -3.), at + vec2(2.5, -3.)], pen);
 }
 // What the model said before its tool call. The call itself is shown as a card.
 fn before_call(s: &str) -> &str {

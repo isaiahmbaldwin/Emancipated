@@ -1,12 +1,21 @@
-param([switch]$ModelsOnly)
+# Downloads the runtimes and models and checks each against its known SHA-256.
+param([switch]$ModelsOnly,[ValidateSet('all','one','none')][string]$Models='all')
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 foreach ($dir in 'packages','models','runtime\whisper','runtime\voice','packages\sherpa','native\include') { [void](New-Item -Force -ItemType Directory $dir) }
+$ProgressPreference='SilentlyContinue' # Windows PowerShell unpacks many times slower with it on.
 function Get-VerifiedFile($path,$hash,$url) {
     if (!(Test-Path $path)) {
-        curl.exe --fail --silent --show-error --location --proto '=https' --retry 3 -o "$path.part" $url
-        if ($LASTEXITCODE -ne 0) { throw "Download failed for $path" }
-        if ((Get-FileHash "$path.part").Hash -ne $hash) {throw "Digest mismatch for $path"}
+        Write-Host "Downloading $path"
+        # Continues a download that was cut off.
+        curl.exe --fail --progress-bar --show-error --location --proto '=https' --retry 5 --continue-at - -o "$path.part" $url
+        $code=$LASTEXITCODE
+        if (!(Test-Path "$path.part")) { throw "Download failed for $path. Check your connection and run setup again." }
+        if ((Get-FileHash "$path.part").Hash -ne $hash) {
+            # 22 is a refused request, such as continuing past the end of a bad file.
+            if ($code -in 0,22) { Remove-Item -LiteralPath "$path.part" }
+            throw "Download failed for $path. Run setup again to continue."
+        }
         Move-Item -LiteralPath "$path.part" -Destination $path
     } elseif ((Get-FileHash $path).Hash -ne $hash) {throw "Digest mismatch for $path"}
     Write-Output "Verified $path"
@@ -45,7 +54,10 @@ foreach ($file in 'include/llama.h','ggml/include/ggml.h','ggml/include/ggml-cpu
 foreach ($asset in $assets) {
     $path=$asset.Name
     $hash=$asset.Value
-    if ($path.StartsWith('models/')) {
+    if ($path -eq 'models/ggml-base.en.bin') {
+        if ($Models -ne 'none') {Get-VerifiedFile $path $hash 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en.bin'}
+    } elseif ($path.StartsWith('models/')) {
+        if ($path.EndsWith('.gguf') -and ($Models -eq 'none' -or ($Models -eq 'one' -and $path -ne 'models/qwen3-8b.gguf'))) {continue}
         $local="$HOME\.ollama\models\blobs\sha256-$hash"
         $family=switch -Wildcard ($path) {
             'models/foundation-sec-8b-abliterated.gguf' { 'huihui_ai/foundation-sec-abliterated'; break }
@@ -60,4 +72,12 @@ foreach ($asset in $assets) {
         if ((Test-Path $local) -and !(Test-Path $path)) {Copy-Item -LiteralPath $local -Destination $path}
         Get-VerifiedFile $path $hash "https://registry.ollama.ai/v2/$family/blobs/sha256:$hash"
     } elseif (!$ModelsOnly -and (Get-FileHash -LiteralPath $path).Hash -ne $hash) {throw "Invalid asset $path"}
+}
+# The voices for calls, unpacked the way the app does it.
+if ($Models -ne 'none' -and !(Test-Path 'models\kokoro\model.onnx')) {
+    Get-VerifiedFile 'packages\kokoro.tar.bz2' '554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c' 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2'
+    [void](New-Item -Force -ItemType Directory 'models\kokoro.part')
+    & "$env:SystemRoot\System32\tar.exe" --strip-components 1 --exclude '*-zh.*' --exclude '*/dict' --exclude '*/espeak-ng-data' -xf 'packages\kokoro.tar.bz2' -C 'models\kokoro.part'
+    if ($LASTEXITCODE -ne 0) {throw 'Could not unpack the voices'}
+    Move-Item 'models\kokoro.part' 'models\kokoro'
 }

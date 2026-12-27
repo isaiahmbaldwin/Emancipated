@@ -1,0 +1,60 @@
+# Builds the download from the public source, so anyone can see how it was made.
+# Pushing a tag such as v1.2.0 leaves a draft on the Releases page to publish.
+name: Release
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned runtimes
+        shell: powershell
+        run: .\prepare.ps1 -Models none
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --release --locked -- -D warnings
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - name: Pack
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory Emancipated/app -Force
+          Copy-Item target/release/emancipated.exe, target/release/emancipated-cli.exe $out
+          Copy-Item Setup.cmd, install.ps1, prepare.ps1, assets.json, LICENSE, README.md, fonts Emancipated -Recurse
+          # The licenses of the Rust libraries inside the programs.
+          (cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json).packages | Where-Object source | ForEach-Object {
+            "===== $($_.name) $($_.version) ($($_.license))"
+            Get-ChildItem (Split-Path $_.manifest_path) -File | Where-Object Name -match '^(LICEN[SC]E|COPYING|NOTICE)' | Get-Content
+          } | Set-Content Emancipated/THIRD-PARTY-LICENSES.txt
+          Compress-Archive Emancipated Emancipated.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Emancipated
+          path: Emancipated.zip
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Emancipated
+      # Signed proof of which source the file came from. Public repositories only.
+      - uses: actions/attest-build-provenance@v2
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-path: Emancipated.zip
+      - run: gh release create "$GITHUB_REF_NAME" Emancipated.zip --draft --generate-notes --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

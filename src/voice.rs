@@ -999,7 +999,8 @@ fn wav(pcm: &[i16]) -> Zeroizing<Vec<u8>> {
     w.extend(pcm.iter().flat_map(|s| s.to_le_bytes()));
     w
 }
-// Drop whisper's notes about sounds, such as [BLANK_AUDIO] or (coughing).
+// Drop whisper's notes about sounds, such as [BLANK_AUDIO] or (coughing), and
+// a sentence it wrote twice, as it can with short recordings.
 fn clean(text: &str) -> String {
     let mut out = String::new();
     let mut depth = 0;
@@ -1011,6 +1012,14 @@ fn clean(text: &str) -> String {
             _ => {}
         }
     }
+    let mut kept: Vec<&str> = Vec::new();
+    for s in out.split_inclusive(['.', '?', '!']).map(str::trim) {
+        let twice = kept.last().is_some_and(|l| l.eq_ignore_ascii_case(s));
+        if !twice || s.split_whitespace().count() < 3 {
+            kept.push(s);
+        }
+    }
+    let out = kept.join(" ");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     if out.chars().any(char::is_alphanumeric) {
         out
