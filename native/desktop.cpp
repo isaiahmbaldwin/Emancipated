@@ -99,7 +99,7 @@ void render(HWND h) {
         if (!s.text.empty()) ruler.MeasureString(s.text.c_str(), -1, card ? &body : &label, RectF(0, 0, (card ? 620 : 420) * z, 2000), &p.text);
         if (card) {
             const float w = std::max(p.text.Width, 200 * z) + 44 * z, t = p.text.Height + (s.kind == 4 ? 52 : 30) * z;
-            p.all = RectF((mi.rcWork.left + mi.rcWork.right - w) / 2, mi.rcWork.top + 48 * z, w, t);
+            p.all = RectF((mi.rcWork.left + mi.rcWork.right - w) / 2, mi.rcWork.top + 70 * z, w, t);
         } else {
             const int r = s.kind == 0 ? s.tx : 0;
             const float l = static_cast<float>(std::min(s.x, r ? s.x - r : s.tx)), t = static_cast<float>(std::min(s.y, r ? s.y - r : s.ty));
@@ -245,7 +245,8 @@ void mouse_event_at(std::vector<INPUT> &in, int x, int y, DWORD flags, DWORD dat
     i.mi.dwExtraInfo = OURS;
     in.push_back(i);
 }
-// This app's bar floats above other windows. Move it off the place to click.
+// This app's bar floats above other windows. Slide it sideways off the place to
+// click, so it stays at its edge of the screen.
 void dodge(int x, int y) {
     HWND w = GetAncestor(WindowFromPoint({x, y}), GA_ROOT);
     if (!w || !own(w)) return;
@@ -253,8 +254,8 @@ void dodge(int x, int y) {
     MONITORINFO mi{sizeof mi};
     GetWindowRect(w, &r);
     GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mi);
-    const bool low = r.top + r.bottom > mi.rcWork.top + mi.rcWork.bottom;
-    SetWindowPos(w, nullptr, r.left, low ? mi.rcWork.top + 12 : mi.rcWork.bottom - (r.bottom - r.top) - 12,
+    const int left = x - 24 - (r.right - r.left);
+    SetWindowPos(w, nullptr, left >= mi.rcWork.left ? left : x + 24, r.top,
         0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 INPUT key(WORD vk, bool up) {

@@ -1049,7 +1049,7 @@ impl Session {
                     stop: &halt,
                     approve: &mut |step| {
                         let what = format!("Is this okay?  {}: {}", step.tool, step.detail);
-                        desktop::draw(Draw::Ask, (0, 0), (0, 0), &cap(what, 300));
+                        desktop::draw(Draw::Ask, (0, 0), (0, 0), &cap(what, 700));
                         send(Event::Ask);
                         let answer = loop {
                             match answers.recv_timeout(Duration::from_millis(20)) {

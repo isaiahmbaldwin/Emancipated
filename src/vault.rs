@@ -1,6 +1,7 @@
 use crate::catalog::CustomModel;
 use crate::engine::Turn;
 use crate::learned::Learned;
+use crate::project::Project;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -39,6 +40,8 @@ pub struct Library {
     // Freebird starts with the microphone on.
     #[serde(default)]
     pub free_mic: bool,
+    #[serde(default)]
+    pub projects: Vec<Project>,
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Chat {
@@ -49,6 +52,9 @@ pub struct Chat {
     // The agent's working directory. Empty means the user's home folder.
     #[serde(default)]
     pub cwd: String,
+    // The id of the project it belongs to, or 0.
+    #[serde(default)]
+    pub project: u64,
 }
 pub struct Vault {
     dir: PathBuf,

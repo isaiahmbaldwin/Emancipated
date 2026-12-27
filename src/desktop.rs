@@ -198,6 +198,10 @@ pub fn draw(kind: Draw, from: (i32, i32), to: (i32, i32), text: &str) {
     let (kind, r) = (kind as i32, to);
     unsafe { desk_draw(kind, from.0, from.1, r.0, r.1, ms, ORANGE, text.as_ptr()) }
 }
+/// A message on the screen that goes away by itself.
+pub fn note(text: &str) {
+    draw(Draw::Note, (0, 0), (0, 0), text);
+}
 pub fn clear() {
     unsafe { desk_undraw() }
 }

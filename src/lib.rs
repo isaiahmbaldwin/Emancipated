@@ -9,6 +9,7 @@ pub mod freebird;
 pub mod learned;
 pub mod mark;
 pub mod mcp;
+pub mod project;
 pub mod style;
 pub mod vault;
 pub mod voice;

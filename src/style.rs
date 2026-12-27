@@ -223,6 +223,17 @@ pub fn option(ui: &mut Ui, on: bool, name: &str, detail: &str, c: Palette) -> bo
         .on_hover_cursor(CursorIcon::PointingHand)
         .clicked()
 }
+/// A box to type in, with a quiet hint and room around the text.
+pub fn field<'a>(value: &'a mut String, hint: &str, rows: usize, c: Palette) -> TextEdit<'a> {
+    let edit = match rows {
+        1 => TextEdit::singleline(value),
+        _ => TextEdit::multiline(value).desired_rows(rows),
+    };
+    edit.desired_width(f32::INFINITY)
+        .font(FontId::proportional(13.5))
+        .margin(Margin::symmetric(12, 9))
+        .hint_text(text(hint, 13.5, c.dim))
+}
 pub fn box_ui(ui: &mut Ui, id: &str, rect: Rect) -> Ui {
     ui.new_child(
         UiBuilder::new()

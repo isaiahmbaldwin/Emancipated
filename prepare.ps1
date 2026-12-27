@@ -3,6 +3,8 @@ param([switch]$ModelsOnly,[ValidateSet('all','one','none')][string]$Models='all'
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 foreach ($dir in 'packages','models','runtime\whisper','runtime\voice','packages\sherpa','native\include') { [void](New-Item -Force -ItemType Directory $dir) }
+# Older versions of Windows cannot unpack the voice files, and hang on them.
+if ((& "$env:SystemRoot\System32\tar.exe" --version) -notmatch 'bz2lib') { throw 'Emancipated needs Windows 11 with current updates. Run Windows Update, then setup again.' }
 $ProgressPreference='SilentlyContinue' # Windows PowerShell unpacks many times slower with it on.
 function Get-VerifiedFile($path,$hash,$url) {
     if (!(Test-Path $path)) {

@@ -4,7 +4,7 @@ A private AI app for Windows. Chat, talk on a call, dictate, and let an AI work 
 
 ## Install
 
-You need 64-bit Windows 10 or 11. An NVIDIA card with 8 GB of memory is recommended. Without one, models run on the processor and are much slower.
+You need 64-bit Windows 11 with current updates. An NVIDIA card with 8 GB of memory is recommended. Without one, models run on the processor and are much slower.
 
 1. Download `Emancipated.zip` from [Releases](https://github.com/isaiahmbaldwin/Emancipated/releases) and choose **Extract All**.
 2. Double-click **Setup.cmd** and choose what to install:
@@ -46,6 +46,10 @@ The effort slider also sets answer limits of 1,024, 2,048 or 3,072 tokens. These
 
 Only one model is loaded at a time. It stays warm for three minutes after a request. The engine tries CUDA, partial offload and then CPU. Context is 8,192 tokens shared between instructions, memory, recent turns and the new response. Up to 24 turns are included. The app marks replies when older turns were omitted. Switching models within a chat includes recent conversation text.
 
+## Projects
+
+A project groups chats that share context. Press **+** next to **Projects** in the sidebar, name it, and add instructions if you like. Its chats follow those instructions and can use what was said in the project's other chats: up to about 6,000 characters that best match the question for a local model, and up to 40,000 of the newest for Claude or ChatGPT. Claude and ChatGPT never get anything that was said to a local model. Right-click a chat to move it in or out. Deleting a project keeps its chats.
+
 ## Agent mode
 
 Each chat has a **Chat / Agent** switch at the top. Chat mode is text only. In Agent mode the model can use tools on this PC: `run` (a Windows command), `read`, `write`, `list`, `cd`, `search` and `web`. Every step appears in the conversation with its result. The mode and working folder are saved with the chat. It starts in your home folder. Ask the agent to change folders if you want another one.
@@ -56,7 +60,7 @@ By default the agent asks before each command, file write, web search and page f
 
 ## Freebird
 
-**Freebird** in the sidebar, or **Ctrl + Shift + Space** while the app is running, turns the window into a small bar above your other apps. Type or say a task and it works in your real apps: it looks at the screen, uses the mouse and keyboard, opens apps and sites, reads and writes files, and runs commands. Actions start as soon as the model has written each one. Keep talking while it works, and what you add is done next. It never speaks. It shows, tells and asks with arrows, circles and notes drawn on the screen.
+**Freebird** in the sidebar, or **Ctrl + Shift + Space** while the app is running, turns the window into a small bar at the top of the screen, above your other apps. Type or say a task and it works in your real apps: it looks at the screen, uses the mouse and keyboard, opens apps and sites, reads and writes files, and runs commands. Actions start as soon as the model has written each one. Keep talking while it works, and what you add is done next. It never speaks. It shows, tells and asks with arrows, circles and notes drawn on the screen.
 
 It learns. What worked and what you prefer is saved in your encrypted library, so repeated tasks go faster, and simple ones such as opening an app run without a model at all. The Freebird window lists what it learned and can forget it.
 

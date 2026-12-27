@@ -330,8 +330,8 @@ fn answer(engine: &mut Engine, job: Job, send: &dyn Fn(Event)) -> Result<Event, 
     }
     Ok(end)
 }
-// The same for a model from the user's Claude or ChatGPT plan. Notes in memory
-// and turns answered on this PC are left out.
+// The same for a model from the user's Claude or ChatGPT plan. Turns answered on
+// this PC are left out, and `memory` holds only what its project may share.
 fn answer_cloud(
     plan: &mut Plan,
     which: usize,
@@ -347,8 +347,13 @@ fn answer_cloud(
         plan.generate(which, effort, system, msgs, aside, stop, send)
     };
     match job.tools {
-        Some(tools) => work(tools, String::new(), stop, &mut msgs, &mut think, send),
-        None => Ok(think(cloud::CHAT, &mut msgs, send)?.1),
+        Some(tools) => work(tools, job.memory, stop, &mut msgs, &mut think, send),
+        None => Ok(think(
+            format!("{}\n{}", cloud::CHAT, job.memory).trim(),
+            &mut msgs,
+            send,
+        )?
+        .1),
     }
 }
 // Agent mode: let the model use tools, with approvals from the window.

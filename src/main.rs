@@ -7,6 +7,7 @@ use emancipated::desktop;
 use emancipated::engine::{self, Event as Reply, Job, Spec, Step, Tools, Turn, cap};
 use emancipated::freebird::{self, Brain, CLOUD, LOCAL};
 use emancipated::learned::Learned;
+use emancipated::project::{self, Project};
 use emancipated::style::{self, *};
 use emancipated::vault::{Chat, Library, Vault};
 use emancipated::voice::{self, Mode, State, VOICES, Voice};
@@ -40,26 +41,28 @@ enum Dialog {
     Voices,
     Help,
     Freebird,
+    // A project to edit, or 0 for a new one.
+    Project(u64),
+    DropProject(u64),
+}
+// What the user picked in the sidebar's list.
+enum Pick {
+    Chat(usize),
+    Project(u64),
+    Show(Dialog, usize),
+    Move(usize, u64),
 }
 // Freebird turns the window into a small bar above the other apps.
 struct Free {
     session: freebird::Session,
     learned: Arc<std::sync::Mutex<Learned>>,
-    // Who said a line, for its color: the user, the model, or an action.
-    log: Vec<(Line, String)>,
     status: String,
     asking: bool,
     busy: bool,
     // The window to go back to: its place, and whether it was maximized.
     old: Option<(Rect, bool)>,
 }
-#[derive(Clone, Copy, PartialEq)]
-enum Line {
-    You,
-    Freebird,
-    Act,
-}
-const BAR: Vec2 = vec2(640., 240.);
+const BAR: Vec2 = vec2(460., 46.);
 const SMALLEST: Vec2 = vec2(810., 600.);
 // Set by the global shortcut, which arrives on another thread.
 static SUMMONED: AtomicBool = AtomicBool::new(false);
@@ -99,6 +102,9 @@ struct App {
     filter: String,
     focus: bool,
     generation: u64,
+    // Where a new chat goes, and the instructions being edited.
+    project: u64,
+    brief: String,
     capture_excluded: bool,
     dialog: Option<Dialog>,
     edit: String,
@@ -189,6 +195,8 @@ impl App {
             filter: String::new(),
             focus: true,
             generation: 0,
+            project: 0,
+            brief: String::new(),
             capture_excluded: false,
             dialog: None,
             edit: String::new(),
@@ -344,6 +352,10 @@ impl App {
             .as_ref()
             .or_else(|| self.active.and_then(|i| self.data.chats.get(i)))
     }
+    fn project(&self) -> Option<&Project> {
+        let id = self.chat().map_or(self.project, |c| c.project);
+        self.data.projects.iter().find(|p| p.id == id)
+    }
     fn agent_mode(&self) -> bool {
         self.chat().map_or(self.agent, |c| c.agent)
     }
@@ -403,6 +415,7 @@ impl App {
         self.always = false;
         self.private = private.then(Chat::default);
         self.active = index;
+        self.project = 0;
         self.notice.clear();
         self.filter.clear();
         self.generation += 1;
@@ -449,6 +462,7 @@ impl App {
                 None => Chat {
                     title: first_title(&q),
                     agent: self.agent,
+                    project: self.project,
                     ..Default::default()
                 },
             };
@@ -481,13 +495,28 @@ impl App {
             },
             approvals,
         });
+        let mut memory = if self.private.is_some() || cloud.is_some() {
+            String::new()
+        } else {
+            self.data.memory.clone()
+        };
+        if self.private.is_none()
+            && let Some(p) = self.project()
+        {
+            let chats = self.data.chats.iter().enumerate();
+            let others: Vec<_> = chats
+                .filter(|(i, c)| c.project == p.id && self.active != Some(*i))
+                .map(|(_, c)| c)
+                .collect();
+            let q = &turns.last().unwrap().user;
+            memory = format!(
+                "{memory}\n{}",
+                project::context(p, &others, q, cloud.is_some())
+            );
+        }
         let job = Job {
             turns: turns[turns.len().saturating_sub(25)..].to_vec(),
-            memory: if self.private.is_some() || cloud.is_some() {
-                String::new()
-            } else {
-                self.data.memory.clone()
-            },
+            memory,
             spec,
             stop: self.stop.clone(),
             tools,
@@ -634,6 +663,29 @@ impl App {
             Err(mpsc::TryRecvError::Disconnected) => self.naming = None,
             Err(_) => {}
         }
+    }
+    // Keep the project being edited. A new one opens with an empty chat.
+    fn save_project(&mut self, ctx: &Context, id: u64) {
+        let (name, instructions) = (self.edit.trim().into(), self.brief.trim().into());
+        let new = Project {
+            id: match id {
+                0 => 1 + self.data.projects.iter().map(|p| p.id).max().unwrap_or(0),
+                id => id,
+            },
+            name,
+            instructions,
+        };
+        match self.data.projects.iter_mut().find(|p| p.id == new.id) {
+            Some(p) => *p = new,
+            None => {
+                if !self.busy {
+                    self.switch(ctx, false, None);
+                    self.project = new.id;
+                }
+                self.data.projects.push(new);
+            }
+        }
+        self.store();
     }
     fn delete_chat(&mut self, ctx: &Context, i: usize) {
         if i >= self.data.chats.len() || self.busy && self.active == Some(i) {
@@ -898,7 +950,6 @@ impl App {
         self.free = Some(Free {
             learned,
             session,
-            log: Vec::new(),
             status: String::new(),
             asking: false,
             busy: false,
@@ -911,7 +962,7 @@ impl App {
             ViewportCommand::Decorations(false),
             ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop),
             ViewportCommand::InnerSize(BAR),
-            ViewportCommand::OuterPosition(pos2((screen.x - BAR.x) / 2., screen.y - BAR.y - 64.)),
+            ViewportCommand::OuterPosition(pos2((screen.x - BAR.x) / 2., 8.)),
             ViewportCommand::Focus,
         ] {
             ctx.send_viewport_cmd(c);
@@ -950,7 +1001,6 @@ impl App {
             free.session.stop();
             return;
         }
-        free.log.push((Line::You, task.into()));
         free.session.tell(task, free.busy);
         free.busy = true;
         free.status = "Looking".into();
@@ -960,15 +1010,8 @@ impl App {
         let mut done = false;
         while let Ok(e) = free.session.events.try_recv() {
             match e {
-                Reply::Text(t) => {
-                    free.log.push((Line::Freebird, t));
-                    free.status = "Working".into();
-                }
-                Reply::Step(s) => {
-                    free.log
-                        .push((Line::Act, format!("{}  {}", s.tool, s.detail)));
-                    free.status = "Working".into();
-                }
+                // What it says and asks is drawn on the screen by the session.
+                Reply::Text(_) | Reply::Step(_) => free.status = "Working".into(),
                 Reply::Ask => {
                     free.asking = true;
                     free.status = "Needs your approval".into();
@@ -976,9 +1019,6 @@ impl App {
                 }
                 Reply::Status(s) => free.status = s,
                 Reply::End { .. } | Reply::Error(_) => {
-                    if let Reply::Error(e) = e {
-                        free.log.push((Line::Freebird, e));
-                    }
                     free.busy = false;
                     free.status.clear();
                     done = true;
@@ -987,181 +1027,111 @@ impl App {
             }
             free.asking = false;
         }
-        let extra = free.log.len().saturating_sub(200);
-        free.log.drain(..extra);
         if done {
             self.data.learned = free.learned.lock().unwrap().clone();
             self.save();
         }
     }
+    // A small pill at the top of the screen: the bird, one line to type or talk
+    // into, the microphone, and one button. Everything else is drawn on screen.
     fn freebird_bar(&mut self, ui: &mut Ui) {
         let c = self.pal();
         let ctx = ui.ctx().clone();
         let r = ui.max_rect();
         let p = ui.painter().clone();
-        let voice = self.mic.as_ref().map(|v| (v.state(), v.level()));
-        let name = self.brain_name(self.data.brain).to_uppercase();
+        let name = self.brain_name(self.data.brain);
         p.rect_filled(r, 0, c.card);
         outline(&p, r, c.accent);
-        let head = rect(r.left(), r.top(), r.width(), 40.);
-        let grip = ui.interact(head, ui.id().with("grip"), Sense::drag());
+        let grip = ui.interact(r, ui.id().with("grip"), Sense::drag());
         if grip.drag_started() {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
         let free = self.free.as_ref().unwrap();
-        let (busy, asking) = (free.busy, free.asking);
+        let (busy, asking, status) = (free.busy, free.asking, free.status.clone());
+        let y = r.center().y;
+        let brain = mouse(ui, "free-brain", rect(r.left(), r.top(), 44., r.height()))
+            .on_hover_text(format!("{name}. Click to change what runs Freebird"));
+        let at = pos2(r.left() + 24., y);
         let beat = ctx.input(|i| i.time) as f32;
-        let level = voice.map_or(0., |v| v.1);
-        let size = 6. + 5. * level + if busy { 1.5 * (beat * 5.).sin() } else { 0. };
-        let dot = pos2(r.left() + 22., head.center().y);
-        glow(&p, dot, 22., c.accent);
-        p.circle_filled(dot, size, c.accent);
-        let title = p.text(
-            dot + vec2(18., 0.),
-            Align2::LEFT_CENTER,
-            "FREEBIRD",
-            mono(13.),
-            c.ink,
-        );
-        let state = match voice.map(|v| v.0) {
-            _ if !free.status.is_empty() => free.status.to_uppercase(),
-            Some(_) => "LISTENING".into(),
-            _ => name,
-        };
-        p.text(
-            title.right_center() + vec2(14., 0.),
-            Align2::LEFT_CENTER,
-            state,
-            mono(11.5),
-            if asking { c.warn } else { c.dim },
-        );
-        let mut x = r.right() - 8.;
-        let mut top = |ui: &Ui, id: &str, label: &str, w: f32| {
-            x -= w;
-            let hit = control(ui, id, rect(x, r.top() + 7., w, 26.), label, c);
-            x -= 6.;
-            hit
-        };
-        let exit = top(ui, "free-exit", "EXIT", 56.).on_hover_text("Back to Emancipated");
-        let small = top(ui, "free-min", "—", 34.).on_hover_text("Minimize");
-        let brain = top(ui, "free-brain", "BRAIN", 62.).on_hover_text("Choose what runs Freebird");
-        let label = if voice.is_some() { "MIC ON" } else { "MIC" };
-        let mic = top(ui, "free-mic", label, 68.)
-            .on_hover_text("Talk instead of typing. Keep talking while it works");
-        if voice.is_some() {
-            outline(&p, mic.rect, c.accent);
+        if busy {
+            glow(&p, at, 20. + 3. * (beat * 5.).sin(), c.accent);
         }
-        if mic.clicked() {
-            self.toggle_mic(&ctx);
-            self.data.free_mic = voice.is_none() && self.mic.is_some();
-            self.save();
-            if !self.notice.is_empty() {
-                let note = std::mem::take(&mut self.notice);
-                let free = self.free.as_mut().unwrap();
-                free.log.push((Line::Freebird, note));
+        bird(&p, at, 1.15, c.accent);
+        let exit = mouse(
+            ui,
+            "free-exit",
+            rect(r.right() - 32., r.top(), 32., r.height()),
+        )
+        .on_hover_text("Back to Emancipated");
+        let color = if exit.hovered() { c.accent } else { c.dim };
+        let (mid, pen) = (exit.rect.center(), Stroke::new(1.4_f32, color));
+        for s in [-1., 1.] {
+            p.line_segment([mid + vec2(-4., -4. * s), mid + vec2(4., 4. * s)], pen);
+        }
+        if asking {
+            // The question itself is on the screen, just below.
+            let mut x = r.left() + 48.;
+            for (label, w, value) in [
+                ("ALLOW", 70., Approval::Yes),
+                ("DENY", 64., Approval::No),
+                ("ALWAYS THIS SESSION", 170., Approval::Always),
+            ] {
+                if control(ui, label, rect(x, y - 15., w, 30.), label, c).clicked() {
+                    let free = self.free.as_mut().unwrap();
+                    free.session.answer(value);
+                    free.asking = false;
+                    free.status = "Working".into();
+                }
+                x += w + 6.;
             }
-        }
-        let foot = rect(r.left() + 10., r.bottom() - 48., r.width() - 20., 38.);
-        let mut answer = None;
-        let free = self.free.as_ref().unwrap();
-        let body = Rect::from_min_max(
-            pos2(r.left() + 16., head.bottom() + 2.),
-            pos2(r.right() - 10., foot.top() - 8.),
-        );
-        let mut pane = box_ui(ui, "free-log", body);
-        ScrollArea::vertical()
-            .stick_to_bottom(true)
-            .auto_shrink([false, false])
-            .show(&mut pane, |ui| {
-                ui.set_width(body.width() - 14.);
-                ui.spacing_mut().item_spacing.y = 5.;
-                if free.log.is_empty() {
-                    ui.label(text(
-                        "Tell it what to do on this PC. It works in your real apps with the mouse \
-                         and keyboard, and never talks back. Say or type the next thing while it \
-                         works. Move the mouse to pause it. Press Esc twice to stop. \
-                         Ctrl + Shift + Space opens it from anywhere.",
-                        14.,
-                        c.dim,
-                    ));
-                }
-                for (who, line) in &free.log {
-                    let line = cap(line.clone(), 600);
-                    ui.add(
-                        Label::new(match who {
-                            Line::You => text(line, 14.5, c.dim),
-                            Line::Freebird => text(line, 14.5, c.ink),
-                            Line::Act => text(line, 12., c.accent).font(mono(12.)),
-                        })
-                        .wrap(),
-                    );
-                }
-                if asking {
-                    ui.horizontal(|ui| {
-                        for (label, value) in [
-                            ("ALLOW", Approval::Yes),
-                            ("DENY", Approval::No),
-                            ("ALWAYS THIS SESSION", Approval::Always),
-                        ] {
-                            if ui.button(label).clicked() {
-                                answer = Some(value);
-                            }
-                        }
-                    });
-                }
-            });
-        let go = rect(foot.right() - 76., foot.top(), 76., foot.height());
-        let field = Rect::from_min_max(foot.min, pos2(go.left() - 8., foot.bottom()));
-        p.rect_filled(field, 0, c.page);
-        outline(&p, field, c.edge);
-        let id = Id::new("free-input");
-        let enter = ctx.memory(|m| m.has_focus(id))
-            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-        let edit = ui.put(
-            field.shrink2(vec2(12., 8.)),
-            TextEdit::singleline(&mut self.input)
-                .id(id)
-                .frame(false)
-                .font(FontId::proportional(15.))
-                .hint_text(text(
-                    if busy {
-                        "What next?"
-                    } else {
-                        "What should I do?"
-                    },
-                    15.,
-                    c.dim,
-                )),
-        );
-        if self.focus {
-            edit.request_focus();
-            self.focus = false;
-        }
-        let stop = busy && self.input.is_empty();
-        let hit = mouse(ui, "free-go", go);
-        p.rect_filled(go, 0, if stop { c.down } else { c.pick });
-        p.text(
-            go.center(),
-            Align2::CENTER_CENTER,
-            if stop { "STOP" } else { "GO" },
-            mono(13.),
-            Color32::BLACK,
-        );
-        if stop && hit.clicked() {
-            self.free.as_ref().unwrap().session.stop();
-        } else if hit.clicked() || enter {
-            let task = std::mem::take(&mut self.input);
-            self.tell_freebird(&task);
-            edit.request_focus();
-        }
-        if let Some(a) = answer {
-            let free = self.free.as_mut().unwrap();
-            free.session.answer(a);
-            free.asking = false;
-            free.status = "Working".into();
-        }
-        if small.clicked() {
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        } else {
+            let go = rect(r.right() - 88., y - 15., 52., 30.);
+            self.mic_button(ui, rect(go.left() - 42., y - 15., 36., 30.));
+            if !self.notice.is_empty() {
+                desktop::note(&std::mem::take(&mut self.notice));
+            }
+            let id = Id::new("free-input");
+            let enter = ctx.memory(|m| m.has_focus(id))
+                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+            let hint = match (busy, status.is_empty()) {
+                (true, false) => format!("{status}… What next?"),
+                (true, true) => "What next?".into(),
+                _ if self.mic.is_some() => "Listening…".into(),
+                _ => "What should I do?".into(),
+            };
+            let edit = ui.put(
+                Rect::from_min_max(
+                    pos2(r.left() + 48., y - 12.),
+                    pos2(go.left() - 50., y + 12.),
+                ),
+                TextEdit::singleline(&mut self.input)
+                    .id(id)
+                    .frame(false)
+                    .vertical_align(Align::Center)
+                    .font(FontId::proportional(14.))
+                    .hint_text(text(hint, 14., c.dim)),
+            );
+            if self.focus {
+                edit.request_focus();
+                self.focus = false;
+            }
+            let stop = busy && self.input.is_empty();
+            let hit = mouse(ui, "free-go", go);
+            p.rect_filled(go, 0, if stop { c.down } else { c.pick });
+            p.text(
+                go.center(),
+                Align2::CENTER_CENTER,
+                if stop { "STOP" } else { "GO" },
+                mono(12.),
+                Color32::BLACK,
+            );
+            if stop && hit.clicked() {
+                self.free.as_ref().unwrap().session.stop();
+            } else if hit.clicked() || enter {
+                let task = std::mem::take(&mut self.input);
+                self.tell_freebird(&task);
+                edit.request_focus();
+            }
         }
         if exit.clicked() || brain.clicked() {
             self.end_freebird(&ctx);
@@ -1431,7 +1401,9 @@ impl App {
                 mono(14.),
                 fg,
             );
-            if i == 0 {
+            if i == 1 {
+                bird(&p, row.right_center() - vec2(25., 0.), 1.05, fg);
+            } else {
                 p.text(
                     row.right_center() - vec2(19., 0.),
                     Align2::RIGHT_CENTER,
@@ -1524,15 +1496,7 @@ impl App {
             pane.label(text("Starting another chat, leaving incognito or closing the app discards this session.",13.,c.dim));
             return;
         }
-        p.text(label, Align2::LEFT_CENTER, "PAST CHATS", mono(12.), c.dim);
-        p.text(
-            pos2(r.right() - 18., label.y),
-            Align2::RIGHT_CENTER,
-            format!("{:02}", self.data.chats.len()),
-            mono(12.),
-            c.dim,
-        );
-        let search = rect(x + 18., y + 196., w - 36., 35.);
+        let search = rect(x + 18., y + 162., w - 36., 35.);
         p.rect_filled(search, 0, c.card);
         let sc = search.left_center() + vec2(15., -1.);
         p.circle_stroke(sc, 5., Stroke::new(1.3_f32, c.dim));
@@ -1544,8 +1508,8 @@ impl App {
         let response = edit.add(
             TextEdit::singleline(&mut self.filter)
                 .frame(false)
-                .font(FontId::proportional(14.))
-                .hint_text(text("Search chats", 14., c.dim)),
+                .font(FontId::proportional(13.))
+                .hint_text(text("Search chats", 13., c.dim)),
         );
         outline(
             &p,
@@ -1563,72 +1527,121 @@ impl App {
                 self.filter.clear();
             }
         }
-        let mut area = box_ui(ui, "history", rect(x, y + 243., w, bottom - y - 247.));
+        let mut area = box_ui(ui, "history", rect(x, y + 205., w, bottom - y - 209.));
         let q = self.filter.to_lowercase();
-        let mut choose = None;
-        let mut change = None;
+        let has = |s: &str| s.to_lowercase().contains(&q);
+        let open = self.project().map(|p| p.id);
+        let projects = &self.data.projects;
+        let mut pick = None;
         ScrollArea::vertical().show(&mut area, |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
-            let mut found = false;
-            for (i, chat) in self.data.chats.iter().enumerate() {
-                if !q.is_empty()
-                    && !chat.title.to_lowercase().contains(&q)
-                    && !chat.turns.iter().any(|t| {
-                        t.user.to_lowercase().contains(&q) || t.answer.to_lowercase().contains(&q)
-                    })
-                {
-                    continue;
-                }
-                found = true;
-                let (row, response) = ui.allocate_exact_size(vec2(w, 34.), Sense::click());
-                let current = self.active == Some(i);
-                if current || response.hovered() {
-                    ui.painter()
-                        .rect_filled(row, 0, if current { c.pick } else { c.soft });
-                }
-                ui.painter()
-                    .with_clip_rect(ui.clip_rect().intersect(row.shrink2(vec2(16., 0.))))
-                    .text(
-                        row.left_center() + vec2(18., 0.),
-                        Align2::LEFT_CENTER,
-                        &chat.title,
-                        FontId::proportional(13.5),
-                        if current { Color32::BLACK } else { c.ink },
-                    );
-                let response = response.on_hover_cursor(CursorIcon::PointingHand);
-                response.context_menu(|ui| {
+            let mut chat = |ui: &mut Ui, i: usize, inset: f32| {
+                let chat = &self.data.chats[i];
+                let row = list_row(ui, w, inset, &chat.title, self.active == Some(i), c);
+                row.context_menu(|ui| {
                     for (label, d) in [("Rename", Dialog::Rename), ("Delete", Dialog::Delete)] {
                         if ui.button(label).clicked() {
-                            change = Some((i, d));
-                            ui.close();
+                            pick = Some(Pick::Show(d, i));
+                        }
+                    }
+                    for p in projects.iter().filter(|p| p.id != chat.project) {
+                        if ui
+                            .button(format!("Move to {}", brief(&p.name, 24)))
+                            .clicked()
+                        {
+                            pick = Some(Pick::Move(i, p.id));
+                        }
+                    }
+                    if chat.project != 0 && ui.button("Take out of project").clicked() {
+                        pick = Some(Pick::Move(i, 0));
+                    }
+                });
+                if row.on_hover_text(&chat.title).clicked() {
+                    pick = Some(Pick::Chat(i));
+                }
+            };
+            let chats = self.data.chats.iter().enumerate();
+            if !q.is_empty() {
+                let mut found = false;
+                for (i, a) in chats {
+                    if has(&a.title) || a.turns.iter().any(|t| has(&t.user) || has(&t.answer)) {
+                        found = true;
+                        chat(ui, i, 18.);
+                    }
+                }
+                if !found {
+                    list_head(ui, w, "NO MATCHING CHATS", "", c);
+                }
+                return;
+            }
+            let home = |a: &Chat| projects.iter().find(|p| p.id == a.project).map(|p| p.id);
+            let mut chosen = None;
+            let add = list_head(ui, w, "PROJECTS", "+", c).on_hover_text("New project");
+            if add.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                chosen = Some(Pick::Show(Dialog::Project(0), 0));
+            }
+            for p in projects {
+                let on = open == Some(p.id);
+                let row = list_row(ui, w, 40., &p.name, on && self.active.is_none(), c);
+                let color = if on && self.active.is_none() {
+                    Color32::BLACK
+                } else {
+                    c.accent
+                };
+                folder(ui.painter(), row.rect.left_center() + vec2(26., 0.), color);
+                row.context_menu(|ui| {
+                    for (label, d) in [
+                        ("Edit", Dialog::Project(p.id)),
+                        ("Delete", Dialog::DropProject(p.id)),
+                    ] {
+                        if ui.button(label).clicked() {
+                            chosen = Some(Pick::Show(d, 0));
                         }
                     }
                 });
-                if response.on_hover_text(&chat.title).clicked() {
-                    choose = Some(i);
+                if row.on_hover_text("New chat in this project").clicked() {
+                    chosen = Some(Pick::Project(p.id));
+                }
+                if on {
+                    for (i, _) in chats.clone().filter(|(_, a)| home(a) == open) {
+                        chat(ui, i, 40.);
+                    }
                 }
             }
-            if !found {
-                ui.painter().text(
-                    pos2(x + 18., y + 386.),
-                    Align2::LEFT_CENTER,
-                    if q.is_empty() {
-                        "No saved chats yet."
-                    } else {
-                        "No matching chats."
-                    },
-                    FontId::proportional(13.5),
-                    c.dim,
-                );
+            let loose: Vec<_> = chats.filter(|(_, a)| home(a).is_none()).collect();
+            list_head(ui, w, "PAST CHATS", &format!("{:02}", loose.len()), c);
+            for (i, _) in loose {
+                chat(ui, i, 18.);
+            }
+            if chosen.is_some() {
+                pick = chosen;
             }
         });
-        if let Some((i, d)) = change {
-            self.pick = i;
-            self.edit = self.data.chats[i].title.clone();
-            self.dialog = Some(d);
-        }
-        if let Some(i) = choose {
-            self.switch(&ctx, false, Some(i));
+        match pick {
+            Some(Pick::Chat(i)) => self.switch(&ctx, false, Some(i)),
+            Some(Pick::Project(id)) if !self.busy => {
+                self.switch(&ctx, false, None);
+                self.project = id;
+            }
+            Some(Pick::Move(i, id)) => {
+                self.data.chats[i].project = id;
+                self.store();
+            }
+            Some(Pick::Show(d, i)) => {
+                let p = match d {
+                    Dialog::Project(id) => self.data.projects.iter().find(|p| p.id == id),
+                    _ => None,
+                };
+                self.brief = p.map(|p| p.instructions.clone()).unwrap_or_default();
+                self.edit = match (d, p) {
+                    (Dialog::Project(_), p) => p.map(|p| p.name.clone()).unwrap_or_default(),
+                    (Dialog::DropProject(_), _) => String::new(),
+                    _ => self.data.chats[i].title.clone(),
+                };
+                self.pick = i;
+                self.dialog = Some(d);
+            }
+            _ => {}
         }
     }
     // Collapsed menu: the logo stays pinned top-left and reopens the sidebar.
@@ -1733,6 +1746,55 @@ impl App {
         }
     }
 
+    // Dictation: the words land in the box, and in a chat nothing is sent by itself.
+    fn mic_button(&mut self, ui: &mut Ui, seg: Rect) {
+        let c = self.pal();
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().clone();
+        let resp = mouse(ui, "dictate", seg).on_hover_text(if self.mic.is_some() {
+            "Stop dictating"
+        } else {
+            "Dictate your message. Speech stays on this PC"
+        });
+        let hot = self.mic.as_ref().map(|m| (m.state(), m.level()));
+        if let Some((_, level)) = hot {
+            let level = ctx.animate_value_with_time(Id::new("mic-level"), level, 0.08);
+            glow(&p, seg.center(), 24. + 26. * level, c.accent);
+            p.rect_filled(seg, 0, c.pick);
+        }
+        outline(&p, seg, if resp.hovered() { c.accent } else { c.edge });
+        let color = match hot {
+            Some(_) => Color32::BLACK,
+            None if resp.hovered() => c.accent,
+            None => c.dim,
+        };
+        let (at, pen) = (seg.center(), Stroke::new(1.3_f32, color));
+        if hot.is_some_and(|h| h.0 == State::Decoding) {
+            for i in -1..=1 {
+                p.circle_filled(at + vec2(i as f32 * 7., 0.), 2., color);
+            }
+        } else {
+            p.rect_filled(
+                Rect::from_center_size(at - vec2(0., 2.5), vec2(4.6, 8.4)),
+                2,
+                color,
+            );
+            let arc = (0..=10).map(|i| {
+                let a = i as f32 / 10. * std::f32::consts::PI;
+                at + vec2(a.cos() * 5., a.sin() * 5. - 1.)
+            });
+            p.add(Shape::line(arc.collect(), pen));
+            p.line_segment([at + vec2(0., 4.), at + vec2(0., 6.8)], pen);
+            p.line_segment([at + vec2(-3., 6.8), at + vec2(3., 6.8)], pen);
+        }
+        if resp.clicked() {
+            self.toggle_mic(&ctx);
+            if self.free.is_some() {
+                self.data.free_mic = hot.is_none() && self.mic.is_some();
+                self.save();
+            }
+        }
+    }
     fn composer(&mut self, ui: &mut Ui, r: Rect, accent: Color32) {
         let c = self.pal();
         let ctx = ui.ctx().clone();
@@ -1744,6 +1806,8 @@ impl App {
             "Listening. Speak, then press Send…"
         } else if agent {
             "Give the agent a task…"
+        } else if self.private.is_none() && self.project().is_some() {
+            "Ask anything. Chats in this project share what they know…"
         } else {
             "Ask anything…"
         };
@@ -1786,8 +1850,8 @@ impl App {
                         .desired_width(f32::INFINITY)
                         .desired_rows(2)
                         .char_limit(24000)
-                        .font(FontId::proportional(16.))
-                        .hint_text(text(hint, 16., c.dim))
+                        .font(FontId::proportional(14.5))
+                        .hint_text(text(hint, 14.5, c.dim))
                         .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
                 );
                 if self.focus {
@@ -1870,47 +1934,7 @@ impl App {
                 accent,
             );
         }
-        // Dictation: the words land in the box, and nothing is sent by itself.
-        let seg = rect(r.right() - 126., y - 15., 38., 30.);
-        let resp = mouse(ui, "dictate", seg).on_hover_text(if self.mic.is_some() {
-            "Stop dictating"
-        } else {
-            "Dictate your message. Speech stays on this PC"
-        });
-        let hot = self.mic.as_ref().map(|m| (m.state(), m.level()));
-        if let Some((_, level)) = hot {
-            let level = ctx.animate_value_with_time(Id::new("mic-level"), level, 0.08);
-            glow(&p, seg.center(), 24. + 26. * level, accent);
-            p.rect_filled(seg, 0, c.pick);
-        }
-        outline(&p, seg, if resp.hovered() { accent } else { c.edge });
-        let color = match hot {
-            Some(_) => Color32::BLACK,
-            None if resp.hovered() => accent,
-            None => c.dim,
-        };
-        let (at, pen) = (seg.center(), Stroke::new(1.3_f32, color));
-        if hot.is_some_and(|h| h.0 == State::Decoding) {
-            for i in -1..=1 {
-                p.circle_filled(at + vec2(i as f32 * 7., 0.), 2., color);
-            }
-        } else {
-            p.rect_filled(
-                Rect::from_center_size(at - vec2(0., 2.5), vec2(4.6, 8.4)),
-                2,
-                color,
-            );
-            let arc = (0..=10).map(|i| {
-                let a = i as f32 / 10. * std::f32::consts::PI;
-                at + vec2(a.cos() * 5., a.sin() * 5. - 1.)
-            });
-            p.add(Shape::line(arc.collect(), pen));
-            p.line_segment([at + vec2(0., 4.), at + vec2(0., 6.8)], pen);
-            p.line_segment([at + vec2(-3., 6.8), at + vec2(3., 6.8)], pen);
-        }
-        if resp.clicked() {
-            self.toggle_mic(&ctx);
-        }
+        self.mic_button(ui, rect(r.right() - 126., y - 15., 38., 30.));
         let button = rect(r.right() - 80., y - 15., 68., 30.);
         let send = mouse(ui, "send", button).on_hover_text(if self.busy {
             "Stop · Esc"
@@ -2241,12 +2265,12 @@ impl App {
         };
         if home {
             let size = (w / 10.8).min(48.);
-            let heading = if private {
-                "Incognito "
-            } else {
-                "Ask Emancipated "
+            let name = self.project().map(|p| brief(&p.name, 24));
+            let (heading, tail) = match &name {
+                _ if private => ("Incognito ", "chat"),
+                Some(name) => ("", name.as_str()),
+                None => ("Ask Emancipated ", "AI"),
             };
-            let tail = if private { "chat" } else { "AI" };
             let mut job = egui::text::LayoutJob::default();
             for (s, color) in [(heading, c.ink), (tail, accent)] {
                 job.append(
@@ -2508,7 +2532,7 @@ impl App {
         let popup=Modal::new(Id::new("dialog")).frame(Frame::new().fill(c.card).stroke(Stroke::new(1.0_f32,c.ink)).inner_margin(22)).show(ctx,|ui|{
             ui.set_width(475.);
             let tall=(ctx.content_rect().height()-190.).min(560.);
-            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::Models=>("Models","DONE"),Dialog::Remove(_)=>("Remove this model?","REMOVE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Freebird=>("Freebird","START"),Dialog::Help=>("Guide","DONE")};
+            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::Models=>("Models","DONE"),Dialog::Remove(_)=>("Remove this model?","REMOVE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Freebird=>("Freebird","START"),Dialog::Help=>("Guide","DONE"),Dialog::Project(0)=>("New project","CREATE"),Dialog::Project(_)=>("Project","SAVE"),Dialog::DropProject(_)=>("Delete this project?","DELETE")};
             ui.label(RichText::new(name).font(title(22.)));
             ui.add_space(4.);
             match d {
@@ -2526,7 +2550,7 @@ impl App {
                 Dialog::Memory=>{
                     ui.label(text("Notes you add here are included in regular chats. Incognito ignores them. Clear and save to forget.",14.,c.dim));
                     ScrollArea::vertical().max_height(205.).show(ui,|ui|{
-                        ui.add(TextEdit::multiline(&mut self.edit).desired_rows(7).desired_width(f32::INFINITY).char_limit(1200).hint_text("Preferences, background or goals…"));
+                        ui.add(field(&mut self.edit,"Preferences, background or goals…",7,c).char_limit(1200));
                     });
                     ui.horizontal(|ui|{if ui.small_button("CLEAR").clicked(){self.edit.clear();} ui.label(text(format!("{} / 1200",self.edit.chars().count()),13.,c.dim));});
                 }
@@ -2534,10 +2558,10 @@ impl App {
                     ui.label(text("Add any GGUF model. Custom models are NOT size- or hash-verified: only add files you trust. Pick the prompt format that matches the model.",14.,c.dim));
                     ui.add_space(4.);
                     ui.label(text("NAME",11.,c.dim).font(mono(11.)));
-                    ui.add(TextEdit::singleline(&mut self.cm_name).desired_width(f32::INFINITY).char_limit(60).hint_text("e.g. Dolphin 3 8B"));
+                    ui.add(field(&mut self.cm_name,"e.g. Dolphin 3 8B",1,c).char_limit(60));
                     ui.add_space(4.);
                     ui.label(text("DOWNLOAD URL (optional)",11.,c.dim).font(mono(11.)));
-                    ui.add(TextEdit::singleline(&mut self.cm_url).desired_width(f32::INFINITY).hint_text("https://…/model.gguf  — or use Local file"));
+                    ui.add(field(&mut self.cm_url,"https://…/model.gguf, or use Local file",1,c));
                     ui.add_space(4.);
                     ui.horizontal(|ui|{
                         ui.label(text("PROMPT FORMAT",11.,c.dim).font(mono(11.)));
@@ -2589,17 +2613,33 @@ impl App {
                 }
                 Dialog::Voices=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|self.voices(ui,c));}
                 Dialog::Freebird=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|self.freebird_setup(ui,c));}
-                Dialog::Rename=>{ui.add(TextEdit::singleline(&mut self.edit).desired_width(f32::INFINITY).char_limit(90));}
+                Dialog::Rename=>{ui.add(field(&mut self.edit,"Name",1,c).char_limit(90));}
+                Dialog::Project(_)=>{
+                    ui.label(text("Chats in a project follow its instructions and can use what was said in its other chats. Claude and ChatGPT models get the instructions, but never anything said to a local model.",14.,c.dim));
+                    ui.add(field(&mut self.edit,"Name",1,c).char_limit(60));
+                    ui.add(field(&mut self.brief,"Instructions or background (optional)",5,c).char_limit(2000));
+                }
+                Dialog::DropProject(_)=>{ui.label("Its chats are kept and move to Past chats. Its instructions are deleted.");}
                 Dialog::Delete=>{ui.label("This removes the conversation from your encrypted library. This action cannot be undone.");}
             }
             ui.add_space(6.);
             ui.horizontal(|ui|{
-                if ui.add(Button::new(text(action,13.,c.page).font(mono(13.))).fill(if matches!(d,Dialog::Delete|Dialog::Remove(_)){c.down}else{c.ink}).min_size(vec2(80.,38.))).clicked(){
+                if ui.add(Button::new(text(action,13.,c.page).font(mono(13.))).fill(if matches!(d,Dialog::Delete|Dialog::Remove(_)|Dialog::DropProject(_)){c.down}else{c.ink}).min_size(vec2(80.,38.))).clicked(){
                     match d {
                         Dialog::Memory=>{self.data.memory=self.edit.trim().into();self.save();}
                         Dialog::Rename=>{
                             if self.edit.trim().is_empty(){return;}
                             if let Some(c)=self.data.chats.get_mut(self.pick){c.title=self.edit.trim().into();}self.store();
+                        }
+                        Dialog::Project(id)=>{
+                            if self.edit.trim().is_empty(){return;}
+                            self.save_project(ctx,id);
+                        }
+                        Dialog::DropProject(id)=>{
+                            self.data.projects.retain(|p|p.id!=id);
+                            for c in &mut self.data.chats{if c.project==id{c.project=0;}}
+                            if self.project==id{self.project=0;}
+                            self.store();
                         }
                         Dialog::Delete=>self.delete_chat(ctx,self.pick),
                         Dialog::Remove(i)=>{self.remove_model(i);self.dialog=Some(Dialog::Models);return;}
@@ -2648,7 +2688,7 @@ fn first_title(q: &str) -> String {
     words.join(" ").chars().take(60).collect()
 }
 
-const GUIDE: [(&str, &str); 13] = [
+const GUIDE: [(&str, &str); 14] = [
     (
         "CHAT",
         "Type a message and press **Enter**. **Shift + Enter** adds a line, **Esc** stops a reply, spoken or written, and **Ctrl + N** starts a new chat. The **Effort** slider trades speed for longer thinking and answers. **Retry** replaces the last reply. Past chats are in the sidebar, where you can search them. Right-click one to rename or delete it. Each chat is named by the model that answered it. Click the logo for a new chat.",
@@ -2667,7 +2707,7 @@ const GUIDE: [(&str, &str); 13] = [
     ),
     (
         "FREEBIRD",
-        "**Freebird** in the sidebar, or **Ctrl + Shift + Space** from anywhere while the app is open, lets a model work in your real apps. It sees the screen and uses the mouse and keyboard, opens apps and sites, handles files and runs commands. It works silently. When it needs to show, tell or ask you something, it draws arrows, circles and notes on your screen.\n\nThe window becomes a small bar that stays on top. Type a task and press **Go**, or turn on **Mic** and say it. Keep talking while it works: what you add is done next. Move the mouse or type to pause it. Press **Esc** twice, press **Stop** or say “stop” to stop it.\n\nIt learns. What worked and what you prefer is saved on this PC, so a repeated task goes faster. Say “no” or “undo” right after a task to make it forget that one. The Freebird window lists everything it learned, with a **Forget** button. What it learned with a local model is never shown to Claude or ChatGPT.\n\nIt asks before it runs a command, writes a file, sends, buys, deletes, installs or closes something you did not ask to close. It can misjudge what a button does, so save your work first and watch it. **Autonomous** in **Settings** turns the questions off.\n\nChoose what runs it. **Claude** and **ChatGPT** use the plans you are signed in to on this PC, count toward their limits, and receive pictures of your screen. **Local models** keep everything here but only manage simple tasks. It cannot control apps running as administrator or Windows permission screens.",
+        "**Freebird** in the sidebar, or **Ctrl + Shift + Space** from anywhere while the app is open, lets a model work in your real apps. It sees the screen and uses the mouse and keyboard, opens apps and sites, handles files and runs commands. It works silently. When it needs to show, tell or ask you something, it draws arrows, circles and notes on your screen.\n\nThe window becomes a small bar at the top of the screen that stays above your apps. Type a task and press **Go**, or press the microphone and say it. Click the bird to change what runs it, and drag the bar to move it. Keep talking while it works: what you add is done next. Move the mouse or type to pause it. Press **Esc** twice, press **Stop** or say “stop” to stop it.\n\nIt learns. What worked and what you prefer is saved on this PC, so a repeated task goes faster. Say “no” or “undo” right after a task to make it forget that one. The Freebird window lists everything it learned, with a **Forget** button. What it learned with a local model is never shown to Claude or ChatGPT.\n\nIt asks before it runs a command, writes a file, sends, buys, deletes, installs or closes something you did not ask to close. It can misjudge what a button does, so save your work first and watch it. **Autonomous** in **Settings** turns the questions off.\n\nChoose what runs it. **Claude** and **ChatGPT** use the plans you are signed in to on this PC, count toward their limits, and receive pictures of your screen. **Local models** keep everything here but only manage simple tasks. It cannot control apps running as administrator or Windows permission screens.",
     ),
     (
         "OTHER AI TOOLS",
@@ -2684,6 +2724,10 @@ const GUIDE: [(&str, &str); 13] = [
     (
         "INCOGNITO",
         "The **sunglasses** at the top right start an incognito chat. It turns the app purple and keeps the chat in memory only. Saved notes, history and copying are off, and the window asks Windows to block screen capture. Leaving discards the chat. In Agent mode, files it writes and sites it visits still leave traces outside the app.",
+    ),
+    (
+        "PROJECTS",
+        "Press **+** next to **Projects** in the sidebar to make one, with a name and optional instructions. Click a project to start a chat in it and see its chats. Chats in a project follow the instructions and can use what was said in its other chats. Local models use the parts that fit your question best.\n\nRight-click a chat to move it into a project or take it out. Right-click a project to edit or delete it. Deleting one keeps its chats. Claude and ChatGPT models get the instructions and what Claude or ChatGPT answered before, never anything said to a local model.",
     ),
     (
         "MEMORY",
@@ -2727,6 +2771,90 @@ fn handset(p: &egui::Painter, at: Pos2, down: bool, color: Color32) {
             Stroke::new(3.8_f32, color),
         );
     }
+}
+// The start of a name, for places with little room.
+fn brief(s: &str, n: usize) -> String {
+    match s.char_indices().nth(n) {
+        Some((i, _)) => format!("{}…", s[..i].trim_end()),
+        None => s.into(),
+    }
+}
+// One line of the sidebar's list, and the title above a group of them.
+fn list_row(ui: &mut Ui, w: f32, inset: f32, name: &str, on: bool, c: Palette) -> Response {
+    let (row, response) = ui.allocate_exact_size(vec2(w, 34.), Sense::click());
+    if on || response.hovered() {
+        ui.painter()
+            .rect_filled(row, 0, if on { c.pick } else { c.soft });
+    }
+    ui.painter()
+        .with_clip_rect(ui.clip_rect().intersect(row.shrink2(vec2(16., 0.))))
+        .text(
+            row.left_center() + vec2(inset, 0.),
+            Align2::LEFT_CENTER,
+            name,
+            FontId::proportional(13.5),
+            if on { Color32::BLACK } else { c.ink },
+        );
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+fn list_head(ui: &mut Ui, w: f32, name: &str, end: &str, c: Palette) -> Response {
+    let (row, response) = ui.allocate_exact_size(vec2(w, 36.), Sense::click());
+    let y = row.center().y + 2.;
+    let p = ui.painter();
+    p.text(
+        pos2(row.left() + 18., y),
+        Align2::LEFT_CENTER,
+        name,
+        mono(12.),
+        c.dim,
+    );
+    let size = if end == "+" { 18. } else { 12. };
+    p.text(
+        pos2(row.right() - 19., y),
+        Align2::RIGHT_CENTER,
+        end,
+        mono(size),
+        c.dim,
+    );
+    response
+}
+// Freebird's mark: a bird in flight, about 20 units wide.
+fn bird(p: &egui::Painter, at: Pos2, size: f32, color: Color32) {
+    let shapes: [&[(f32, f32)]; 4] = [
+        // Body, beak, tail and wing.
+        &[
+            (-5., 1.5),
+            (-1., -1.5),
+            (4., -3.),
+            (6.5, -2.5),
+            (7., -1.),
+            (5., 2.),
+            (1., 4.),
+            (-3., 3.5),
+        ],
+        &[(6., -2.7), (9.5, -1.2), (6.6, -0.2)],
+        &[(-4., 1.), (-10., 1.2), (-9., 4.4), (-3., 3.5)],
+        &[(-5.5, -9.), (-0.5, -6.5), (3.5, -2.), (-2.5, 0.8)],
+    ];
+    for s in shapes {
+        let points = s
+            .iter()
+            .map(|&(x, y)| at + vec2(x, y + 2.) * size)
+            .collect();
+        p.add(Shape::convex_polygon(points, color, Stroke::NONE));
+    }
+}
+fn folder(p: &egui::Painter, at: Pos2, color: Color32) {
+    let edge = [
+        (-6., -4.5),
+        (-1.5, -4.5),
+        (0., -2.5),
+        (6., -2.5),
+        (6., 4.5),
+        (-6., 4.5),
+    ];
+    let edge = edge.map(|(x, y)| at + vec2(x, y));
+    p.add(Shape::closed_line(edge.into(), Stroke::new(1.3_f32, color)));
 }
 fn gear(p: &egui::Painter, at: Pos2, color: Color32) {
     p.circle_stroke(at, 4.6, Stroke::new(2.4_f32, color));
@@ -3014,6 +3142,41 @@ mod privacy {
         assert!(requests.try_recv().is_err());
         drop(app);
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn project_chats_share_context() {
+        let dir = std::env::temp_dir().join(format!("emancipated-proj-{}", std::process::id()));
+        let ctx = Context::default();
+        let (tx, requests) = mpsc::channel();
+        let mut app = App::with_channels(dir.clone(), tx, mpsc::channel().1);
+        let chat = |app: &mut App, model, ask: &str, answer: &str| {
+            app.model = model;
+            app.input = ask.into();
+            app.submit(&ctx, false);
+            app.busy = false;
+            app.chat_mut().turns.last_mut().unwrap().answer = answer.into();
+            requests.recv().unwrap().memory
+        };
+        app.data.memory = "private note".into();
+        chat(&mut app, 1, "Outside", "Unrelated outside answer.");
+        (app.edit, app.brief) = ("Garden".into(), "Metric units.".into());
+        app.save_project(&ctx, 0);
+        chat(&mut app, 1, "Which roses?", "Plant Iceberg roses.");
+        let id = app.data.projects[0].id;
+        app.switch(&ctx, false, None);
+        app.project = id;
+        let seen = chat(&mut app, 1, "What did we say on roses?", "Iceberg.");
+        assert!(seen.contains("Iceberg roses") && seen.contains("Metric"));
+        assert!(seen.contains("private note") && !seen.contains("Unrelated"));
+        app.switch(&ctx, false, None);
+        app.project = id;
+        let seen = chat(&mut app, PLAN, "And roses?", "Yes.");
+        assert!(seen.contains("Metric") && !seen.contains("Iceberg"));
+        assert!(!seen.contains("private note"));
+        app.switch(&ctx, false, None);
+        assert_eq!(chat(&mut app, 1, "Alone", "Ok."), "private note");
+        drop(app);
+        let _ = std::fs::remove_dir_all(dir);
     }
     #[test]
     fn plans_never_see_incognito_or_memory() {
