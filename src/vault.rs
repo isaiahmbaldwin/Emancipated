@@ -23,6 +23,12 @@ pub struct Library {
     // Agent mode runs every action without asking. Off means confirm each one.
     #[serde(default)]
     pub auto: bool,
+    // Calls record only while a key or button is held.
+    #[serde(default)]
+    pub push_to_talk: bool,
+    // Index into voice::VOICES.
+    #[serde(default)]
+    pub voice: usize,
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Chat {

@@ -176,6 +176,19 @@ pub const MODELS: [Model; 10] = [
         extra: None,
     },
 ];
+// The speech-to-text model for calls. Installed like a catalog model.
+pub const SPEECH_FILE: &str = "ggml-base.en.bin";
+const SPEECH: &str = "speech recognition (1 of 2)";
+const SPEECH_BYTES: u64 = 147964211;
+const SPEECH_DIGEST: &str = "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002";
+const SPEECH_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en.bin";
+// The natural voices for calls: an archive unpacked into this folder.
+pub const VOICE_DIR: &str = "kokoro";
+const VOICES: &str = "voices (2 of 2)";
+const VOICE_FILE: &str = "kokoro-multi-lang-v1_0.tar.bz2";
+const VOICE_BYTES: u64 = 349894751;
+const VOICE_DIGEST: &str = "554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c";
+const VOICE_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2";
 impl Model {
     fn digest(self) -> String {
         if let Some(d) = self.extra {
@@ -273,6 +286,28 @@ impl Catalog {
             None,
         );
     }
+    pub fn speech_ready(&self) -> bool {
+        self.has(SPEECH_FILE, SPEECH_BYTES) && self.has("kokoro/model.onnx", 0)
+    }
+    // Installs what calls still need, one part at a time; `poll` starts the next.
+    pub fn start_speech(&mut self) {
+        if self.running() || self.speech_ready() {
+            return;
+        }
+        let (label, file, bytes, digest, url) = if self.has(SPEECH_FILE, SPEECH_BYTES) {
+            (VOICES, VOICE_FILE, VOICE_BYTES, VOICE_DIGEST, VOICE_URL)
+        } else {
+            (SPEECH, SPEECH_FILE, SPEECH_BYTES, SPEECH_DIGEST, SPEECH_URL)
+        };
+        self.spawn(
+            label.into(),
+            file.into(),
+            bytes,
+            Some(digest.into()),
+            Source::Url(url.into()),
+            None,
+        );
+    }
     // Add a user-chosen GGUF from a URL or local file. No digest to verify against.
     pub fn start_custom(&mut self, model: CustomModel, source: Source) {
         if self.running() {
@@ -302,12 +337,17 @@ impl Catalog {
         });
         self.note.clear();
         std::thread::spawn(move || {
-            let answer =
-                install(&folder, &file, bytes, digest, source, &done).map_err(|e| e.to_string());
+            let answer = install(&folder, &file, bytes, digest, source, &done)
+                .and_then(|()| match file == VOICE_FILE {
+                    true => unpack(&folder),
+                    false => Ok(()),
+                })
+                .map_err(|e| e.to_string());
             let _ = tx.send(answer);
         });
     }
     pub fn poll(&mut self, ctx: &eframe::egui::Context) {
+        let mut next = false;
         if let Some(t) = &self.task {
             match t.result.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
@@ -320,6 +360,7 @@ impl Catalog {
                     return;
                 }
                 Ok(Ok(())) => {
+                    next = t.label == SPEECH;
                     self.note = format!("{} verified and installed.", t.label);
                     self.finished_custom = t.custom.clone();
                 }
@@ -328,8 +369,40 @@ impl Catalog {
             }
             self.task = None;
             self.refresh();
+            if next {
+                self.start_speech();
+            }
         }
     }
+}
+// Unpack the verified voice archive. The folder appears only once complete.
+fn unpack(folder: &Path) -> io::Result<()> {
+    let (archive, temp) = (folder.join(VOICE_FILE), folder.join("kokoro.part"));
+    fs::create_dir_all(&temp)?;
+    let status = Command::new(r"C:\Windows\System32\tar.exe")
+        .args(["--strip-components", "1", "--exclude", "*-zh.*"])
+        .args([
+            "--exclude",
+            "*/dict",
+            "--exclude",
+            "*/espeak-ng-data",
+            "-xf",
+        ])
+        .arg(&archive)
+        .arg("-C")
+        .arg(&temp)
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = fs::remove_file(&archive);
+    if !status?.success() {
+        return Err(io::Error::other(
+            "Could not unpack the voices. Check disk space.",
+        ));
+    }
+    fs::rename(temp, folder.join(VOICE_DIR))
 }
 // The only network action is a user-confirmed weight download. No chat data,
 // application settings, headers, or user-supplied URLs enter the command.
@@ -503,6 +576,35 @@ mod tests {
         assert_eq!(done.load(Ordering::Relaxed), m.bytes);
         fs::remove_file(path.join(m.file)).unwrap();
         fs::remove_dir(path).unwrap();
+    }
+    #[test]
+    #[ignore = "Downloads the 500 MB speech models and verifies them"]
+    fn download_speech() {
+        let folder =
+            std::env::temp_dir().join(format!("emancipated-speech-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let mut c = Catalog {
+            folder: folder.clone(),
+            ..Default::default()
+        };
+        c.start_speech();
+        while c.running() {
+            std::thread::sleep(Duration::from_millis(100));
+            c.poll(&Default::default());
+        }
+        assert!(c.speech_ready(), "{}", c.note);
+        let mut names: Vec<_> = fs::read_dir(folder.join(VOICE_DIR))
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        println!("{names:?}");
+        assert_eq!(
+            fs::read_dir(&folder).unwrap().count(),
+            2,
+            "nothing left over"
+        );
+        fs::remove_dir_all(folder).unwrap();
     }
     #[test]
     fn installer_verifies_before_activating() {

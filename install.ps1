@@ -19,7 +19,7 @@ if (Get-Process -Name 'Emancipated' -ErrorAction SilentlyContinue | Where-Object
     $exe=Join-Path $dest 'Emancipated-1.1.exe'
 }
 if (Get-Process -Name 'Emancipated-1.1' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {throw "Close the updated build before reinstalling."}
-foreach ($dir in 'runtime','models') { [void](New-Item -ItemType Directory -Force -Path (Join-Path $dest $dir)) }
+foreach ($dir in 'runtime\whisper','runtime\voice','models') { [void](New-Item -ItemType Directory -Force -Path (Join-Path $dest $dir)) }
 foreach ($asset in $assets) {
     $file=$asset.Name
     if ($file.StartsWith('native/')) { continue }

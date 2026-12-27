@@ -4,7 +4,7 @@ A Windows desktop chat app written in Rust with egui and a small native bridge t
 
 ## Use
 
-Open **Emancipated** from Start. Choose a model in the top left, enter a prompt, and press Enter. Shift+Enter adds a line, Esc stops generation, and Ctrl+N starts a fresh chat in the current mode. Retry replaces the last answer using the current model and effort. Select a chat in the sidebar to resume, rename or delete it. Search covers titles, questions and replies.
+Open **Emancipated** from Start. **Help** at the bottom of the sidebar explains every feature inside the app. Choose a model in the top left, enter a prompt, and press Enter. Shift+Enter adds a line, Esc stops generation, and Ctrl+N starts a fresh chat in the current mode. Retry replaces the last answer using the current model and effort. Select a chat in the sidebar to resume, rename or delete it. Search covers titles, questions and replies.
 
 | Local model | Approximate file size | Quick | Balanced | Deep |
 | --- | ---: | --- | --- | --- |
@@ -28,6 +28,16 @@ Each chat has a **Chat / Agent** switch under the message box. Chat mode is text
 By default the agent asks before each command, file write, web search and page fetch, and before opening network (`\\server`) paths. The card shows the full command or file content. Choose **Approve**, **Deny** or **Always this session**, which lasts until you switch chats or close the app. **Settings** has an **Autonomous** option that never asks. A local model can delete or overwrite files by mistake, and a page it reads could mislead it, so keep confirmation on for anything you cannot undo.
 
 `search` sends the query to DuckDuckGo's instant-answer API and, if that has nothing, to Wikipedia. `web` fetches an HTTPS page and keeps its text. Inference stays on this PC. Commands the agent runs can also go online by themselves. One request can take up to 16 steps, and older tool output is dropped to fit the 8,192-token context.
+
+## Calls
+
+**Call** under the message box starts a phone-style conversation with any model. A dot fills the page and moves with whoever is talking. Replies are short and conversational, and start playing as soon as the first sentence is ready. Hanging up leaves the whole call in the chat.
+
+- **Hands-free** keeps the microphone open during the call. Pause for about 0.6 seconds and it answers. Talk over it, click the dot or press Esc to interrupt.
+- **Push to talk** records only while you hold F2 or the button.
+- Ten natural voices, American and British, are in **Settings** and on the call screen. Choosing one plays a sample.
+
+The first call downloads [Whisper base.en](https://huggingface.co/ggerganov/whisper.cpp) (148 MB) and [Kokoro 82M](https://huggingface.co/hexgrad/Kokoro-82M) (350 MB), both pinned by size and SHA-256. After that, calls work offline. Both run on the CPU, so they take no graphics memory from the chat model. Audio stays in memory and is never written to disk. There is no echo cancellation: the app learns how loudly the microphone hears its own voice and listens for something louder, so interrupting is most reliable with headphones. Calls use Quick effort. Agent approvals always need a click.
 
 ## Uncensored models
 
@@ -101,6 +111,6 @@ if (!(Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explo
 
 ## Upstream components
 
-[llama.cpp b13735](https://github.com/ggml-org/llama.cpp/releases/tag/b13735) supplies the matching headers and runtime. Models are standard quantized releases of [Qwen3 8B](https://huggingface.co/Qwen/Qwen3-8B), [Qwen3 4B Thinking](https://huggingface.co/Qwen/Qwen3-4B-Thinking-2507), [Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct), [Qwen2.5-Coder 7B Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct) and [SmolLM2 1.7B Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct). The uncensored builds are [qwen3-abliterated](https://ollama.com/huihui_ai/qwen3-abliterated), [qwen2.5-coder-abliterate](https://ollama.com/huihui_ai/qwen2.5-coder-abliterate) and [foundation-sec-abliterated](https://ollama.com/huihui_ai/foundation-sec-abliterated), the last based on [Foundation-Sec-8B](https://huggingface.co/fdtn-ai/Foundation-Sec-8B). Upstream licenses are installed alongside the models. The registry lists the same Apache 2.0 text for all three uncensored builds as for Qwen.
+[llama.cpp b13735](https://github.com/ggml-org/llama.cpp/releases/tag/b13735) supplies the matching headers and runtime. [whisper.cpp b5907](https://github.com/ggml-org/whisper.cpp/releases/tag/b5907) supplies speech recognition in `runtime/whisper`. [sherpa-onnx v2.0.4](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4) with ONNX Runtime runs the Kokoro voices from `runtime/voice`. Models are standard quantized releases of [Qwen3 8B](https://huggingface.co/Qwen/Qwen3-8B), [Qwen3 4B Thinking](https://huggingface.co/Qwen/Qwen3-4B-Thinking-2507), [Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct), [Qwen2.5-Coder 7B Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct) and [SmolLM2 1.7B Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct). The uncensored builds are [qwen3-abliterated](https://ollama.com/huihui_ai/qwen3-abliterated), [qwen2.5-coder-abliterate](https://ollama.com/huihui_ai/qwen2.5-coder-abliterate) and [foundation-sec-abliterated](https://ollama.com/huihui_ai/foundation-sec-abliterated), the last based on [Foundation-Sec-8B](https://huggingface.co/fdtn-ai/Foundation-Sec-8B). Upstream licenses are installed alongside the models. The registry lists the same Apache 2.0 text for all three uncensored builds as for Qwen.
 
 [Archivo](fonts/archivo-OFL.txt) and [Inter](fonts/inter-OFL.txt) are embedded under the SIL Open Font License. Their static weights were instantiated from the variable files used by Passivity. Cascadia Mono is read from the local Windows font directory when available.

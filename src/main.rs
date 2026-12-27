@@ -5,6 +5,7 @@ use emancipated::catalog::{self, Catalog, CustomModel, MODELS, Source, Template}
 use emancipated::engine::{self, Event as Reply, Job, Spec, Step, Tools, Turn, cap};
 use emancipated::style::{self, *};
 use emancipated::vault::{Chat, Library, Vault};
+use emancipated::voice::{self, Mode, State, VOICES, Voice};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     path::PathBuf,
@@ -30,6 +31,9 @@ enum Dialog {
     Install(usize),
     Custom,
     Settings,
+    Voice,
+    Voices,
+    Help,
 }
 struct App {
     catalog: Catalog,
@@ -65,13 +69,26 @@ struct App {
     always: bool,
     asking: bool,
     approve: Option<mpsc::Sender<Approval>>,
+    root: PathBuf,
+    voice: Option<Voice>,
+    // Speech waiting for the current reply to finish.
+    heard: String,
+    // The current reply is being read aloud, up to this offset in its text.
+    reading: bool,
+    spoken: usize,
+    held: bool,
+    muted: bool,
+    since: std::time::Instant,
+    // Speaks samples in the voice picker when no call is on.
+    preview: Option<Voice>,
 }
 impl App {
     fn new(ctx: &Context, root: PathBuf, dir: PathBuf) -> Self {
         setup(ctx);
         let folder = root.join("models");
-        let (tx, rx) = engine::worker(root, ctx.clone());
+        let (tx, rx) = engine::worker(root.clone(), ctx.clone());
         let mut app = Self::with_channels(dir, tx, rx);
+        app.root = root;
         apply_theme(ctx, app.data.light, app.pal().accent);
         app.catalog.folder = folder;
         app.catalog.refresh();
@@ -127,6 +144,15 @@ impl App {
             always: false,
             asking: false,
             approve: None,
+            root: PathBuf::new(),
+            voice: None,
+            muted: false,
+            since: std::time::Instant::now(),
+            preview: None,
+            heard: String::new(),
+            reading: false,
+            spoken: 0,
+            held: false,
         }
     }
     // Palette for the active mode: orange normally, purple (iris) in incognito.
@@ -285,6 +311,8 @@ impl App {
             self.effort = self.data.effort.min(2);
         }
         self.reset_input(ctx);
+        // Speech recorded in this chat must not land in the next one.
+        self.stop_voice();
         self.agent = false;
         self.always = false;
         self.private = private.then(Chat::default);
@@ -338,12 +366,16 @@ impl App {
         let t = Turn {
             user: q,
             model: self.model,
-            effort: self.effort,
+            // Nobody waits on the phone for a long think.
+            effort: if self.voice.is_some() { 0 } else { self.effort },
             ..Default::default()
         };
         self.chat_mut().turns.push(t);
         self.save();
         self.stop = Default::default();
+        self.hush();
+        self.reading = self.voice.is_some();
+        self.spoken = 0;
         let spec = self.spec(self.model);
         let chat = self.chat().unwrap();
         let turns = &chat.turns;
@@ -367,12 +399,176 @@ impl App {
             spec,
             stop: self.stop.clone(),
             tools,
+            call: self.voice.is_some(),
         };
         self.approve = Some(approve);
         self.busy = self.tx.send(job).is_ok();
         self.status = "Starting…".into();
         if !self.busy {
             self.notice = "Worker unavailable. Restart the app.".into();
+        }
+    }
+    fn speech(&self, ctx: &Context, mode: Mode) -> Voice {
+        let ctx = ctx.clone();
+        Voice::start(&self.root, &self.catalog.folder, mode, move || {
+            ctx.request_repaint()
+        })
+    }
+    fn start_voice(&mut self, ctx: &Context) {
+        let mode = if self.data.push_to_talk {
+            Mode::PushToTalk
+        } else {
+            Mode::HandsFree
+        };
+        let voice = self.speech(ctx, mode);
+        let fresh = self.chat().is_none_or(|c| c.turns.is_empty());
+        let hello = if fresh {
+            "Hey! What's on your mind?"
+        } else {
+            "Hey, I'm here. Go ahead."
+        };
+        voice.say(hello, self.data.voice);
+        self.voice = Some(voice);
+        self.muted = false;
+        self.since = std::time::Instant::now();
+        // Load the model while the greeting plays.
+        if !self.busy && self.model_ready(self.model) {
+            let _ = self.tx.send(Job {
+                turns: Vec::new(),
+                call: true,
+                memory: String::new(),
+                spec: self.spec(self.model),
+                stop: Default::default(),
+                tools: None,
+            });
+        }
+    }
+    fn stop_voice(&mut self) {
+        self.voice = None;
+        self.heard.zeroize();
+        self.reading = false;
+        self.held = false;
+    }
+    fn toggle_voice(&mut self, ctx: &Context) {
+        if self.voice.is_some() {
+            self.interrupt();
+            self.stop_voice();
+        } else if !Voice::installed(&self.root) {
+            self.notice = "Voice files are missing. Reinstall the app.".into();
+        } else if self.catalog.speech_ready() {
+            self.notice.clear();
+            self.start_voice(ctx);
+        } else if self.private.is_some() {
+            self.notice = "Set up calls from a regular chat first.".into();
+        } else {
+            self.dialog = Some(Dialog::Voice);
+        }
+    }
+    // Say a line in the chosen voice, on the call or through a temporary player.
+    fn sample(&mut self, ctx: &Context) {
+        if !self.catalog.speech_ready() || !Voice::installed(&self.root) {
+            return;
+        }
+        if self.voice.is_none() && self.preview.is_none() {
+            self.preview = Some(self.speech(ctx, Mode::SpeakOnly));
+        }
+        let voice = self.data.voice.min(VOICES.len() - 1);
+        let line = format!("Hi, I'm {}. It's nice to meet you.", VOICES[voice].name);
+        let v = self.voice.as_ref().or(self.preview.as_ref()).unwrap();
+        v.hush();
+        v.say(&line, voice);
+    }
+    fn hush(&mut self) {
+        self.reading = false;
+        if let Some(v) = &self.voice {
+            v.hush();
+        }
+    }
+    // Read out what is new in the current reply. `done` includes a last fragment.
+    fn read_aloud(&mut self, done: bool) {
+        if !self.reading {
+            return;
+        }
+        let answer = self
+            .chat()
+            .and_then(|c| c.turns.last())
+            .map_or("", |t| &t.answer);
+        let (part, next) = voice::speakable(answer, self.spoken, done);
+        if let Some(v) = &self.voice
+            && !part.is_empty()
+        {
+            v.say(&part, self.data.voice);
+        }
+        self.spoken = next;
+    }
+    fn hold(&mut self, down: bool) {
+        if self.held == down {
+            return;
+        }
+        self.held = down;
+        if let Some(v) = &self.voice {
+            v.hold(down);
+        }
+        if down {
+            self.interrupt();
+        }
+    }
+    // The user started talking: stop reading, and stop writing what they cut off.
+    fn interrupt(&mut self) {
+        if self.busy && self.reading && !self.asking {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        self.hush();
+    }
+    fn listen(&mut self, ctx: &Context) {
+        while let Some(e) = self.voice.as_ref().and_then(|v| v.events.try_recv().ok()) {
+            match e {
+                voice::Event::Barge => self.interrupt(),
+                voice::Event::Heard(t) => {
+                    if !self.heard.is_empty() {
+                        self.heard.push(' ');
+                    }
+                    self.heard.push_str(&t);
+                    // They kept talking before the answer began: answer it all together.
+                    if self.reading && self.spoken == 0 && !self.asking {
+                        self.stop.store(true, Ordering::Relaxed);
+                    }
+                }
+                voice::Event::Error(e) => {
+                    self.stop_voice();
+                    self.notice = e;
+                }
+            }
+        }
+        if let Some(voice::Event::Error(e)) =
+            self.preview.as_ref().and_then(|v| v.events.try_recv().ok())
+        {
+            self.notice = e;
+        }
+        self.read_aloud(!self.busy);
+        self.reading &= self.busy;
+        // Never treat speech as an answer to an approval: leave it as a draft.
+        if !self.heard.is_empty() && self.dialog.is_none() && (!self.busy || self.asking) {
+            if !self.input.is_empty() {
+                self.input.push(' ');
+            }
+            self.input.push_str(&self.heard);
+            self.heard.zeroize();
+            if !self.busy {
+                if let Some(c) = self.chat()
+                    && let Some(t) = c.turns.last()
+                    && t.answer.is_empty()
+                    && t.steps.is_empty()
+                    && self.stop.load(Ordering::Relaxed)
+                {
+                    let t = self.chat_mut().turns.pop().unwrap();
+                    self.input = format!("{} {}", t.user, self.input);
+                }
+                self.submit(ctx, false);
+            }
+        }
+        if self.voice.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
     }
     fn decide(&mut self, choice: Approval) {
@@ -396,12 +592,24 @@ impl App {
                     }
                 }
                 Ok(Reply::Step(s)) => {
+                    self.read_aloud(true);
+                    self.spoken = 0;
                     let t = self.chat_mut().turns.last_mut().unwrap();
                     t.answer.clear();
                     t.steps.push(s);
                     self.status = "Working…".into();
                 }
-                Ok(Reply::Ask) => self.asking = true,
+                Ok(Reply::Ask) => {
+                    self.asking = true;
+                    if self.reading
+                        && let Some(v) = &self.voice
+                    {
+                        v.say(
+                            "I need your okay for this one. Check the screen.",
+                            self.data.voice,
+                        );
+                    }
+                }
                 Ok(Reply::Result(r)) => {
                     let t = self.chat_mut().turns.last_mut().unwrap();
                     t.steps.last_mut().unwrap().result = r;
@@ -417,7 +625,7 @@ impl App {
                     t.limited = limited;
                     t.trimmed = trimmed;
                     self.busy = false;
-                    if self.stop.load(Ordering::Relaxed) {
+                    if self.stop.load(Ordering::Relaxed) && self.voice.is_none() {
                         self.notice = "Stopped.".into();
                     }
                     self.save();
@@ -570,19 +778,18 @@ impl App {
             c.dim,
         );
         p.hline(r.x_range(), r.bottom() - 44., edge);
-        p.vline(r.center().x, (r.bottom() - 44.)..=r.bottom(), grid);
+        for i in 1..3 {
+            p.vline(x + i as f32 * w / 3., (r.bottom() - 44.)..=r.bottom(), grid);
+        }
         for (i, label) in [
             "ABOUT",
-            if self.data.light {
-                "DARK MODE"
-            } else {
-                "LIGHT MODE"
-            },
+            "HELP",
+            if self.data.light { "DARK" } else { "LIGHT" },
         ]
         .into_iter()
         .enumerate()
         {
-            let b = rect(x + i as f32 * w / 2., r.bottom() - 44., w / 2., 44.);
+            let b = rect(x + i as f32 * w / 3., r.bottom() - 44., w / 3., 44.);
             let resp = mouse(ui, ("base", i), b);
             p.text(
                 b.center(),
@@ -594,6 +801,8 @@ impl App {
             if resp.clicked() {
                 if i == 0 {
                     self.dialog = Some(Dialog::About);
+                } else if i == 1 {
+                    self.dialog = Some(Dialog::Help);
                 } else {
                     self.data.light = !self.data.light;
                     apply_theme(&ctx, self.data.light, self.pal().accent);
@@ -932,8 +1141,29 @@ impl App {
             }
             x += w - 1.;
         }
+        let seg = rect(x + 9., y - 15., 84., 30.);
+        let on = self.voice.is_some();
+        let resp = mouse(ui, "voice", seg).on_hover_text(if on {
+            "Hang up"
+        } else {
+            "Talk out loud, like a phone call. Speech stays on this PC"
+        });
+        if on {
+            p.rect_filled(seg, 0, c.pick);
+        }
+        outline(&p, seg, if resp.hovered() { accent } else { c.edge });
+        p.text(
+            seg.center(),
+            Align2::CENTER_CENTER,
+            if on { "END CALL" } else { "CALL" },
+            mono(12.),
+            if on { Color32::BLACK } else { c.dim },
+        );
+        if resp.clicked() {
+            self.toggle_voice(&ctx);
+        }
         let button = rect(r.right() - 96., r.bottom() - 46., 88., 38.);
-        if r.width() > 760. {
+        if r.width() > 840. {
             p.text(
                 button.left_center() - vec2(16., 0.),
                 Align2::RIGHT_CENTER,
@@ -972,10 +1202,165 @@ impl App {
         if self.busy {
             if send.clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.stop.store(true, Ordering::Relaxed);
+                self.hush();
             }
         } else if send.clicked() || enter {
             self.submit(&ctx, false);
         }
+    }
+    // The whole page while on a call. The conversation is in the chat afterwards.
+    fn call(&mut self, ui: &mut Ui, r: Rect) {
+        let c = self.pal();
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().clone();
+        let (state, level) = self
+            .voice
+            .as_ref()
+            .map_or((State::Loading, 0.), |v| (v.state(), v.level()));
+        let push = self.data.push_to_talk;
+        let label = match state {
+            State::Loading => "CONNECTING",
+            State::Speaking => "TALKING",
+            State::Hearing => "LISTENING",
+            _ if self.busy || state == State::Decoding => "THINKING",
+            _ if self.muted => "MUTED",
+            _ if push => "HOLD F2 TO TALK",
+            _ => "LISTENING",
+        };
+        let x = r.center().x;
+        let secs = self.since.elapsed().as_secs();
+        p.text(
+            pos2(x, r.top() + 36.),
+            Align2::CENTER_CENTER,
+            format!(
+                "{}   ·   {:02}:{:02}",
+                self.model_name(self.model),
+                secs / 60,
+                secs % 60
+            ),
+            mono(12.5),
+            c.dim,
+        );
+        // One dot: it swells with whoever is talking and breathes while thinking.
+        let center = pos2(x, r.top() + r.height() * 0.38);
+        let base = (r.height() * 0.13).clamp(56., 104.);
+        let time = ctx.input(|i| i.time) as f32;
+        let level = ctx.animate_value_with_time(Id::new("call-level"), level, 0.09);
+        let thinking = label == "THINKING" || label == "CONNECTING";
+        let size = base
+            * if thinking {
+                0.8 + 0.07 * (time * 4.).sin()
+            } else {
+                1. + 0.42 * level + 0.015 * (time * 1.6).sin()
+            };
+        let dot = Rect::from_center_size(center, Vec2::splat(base * 2.));
+        let hit = mouse(ui, "dot", dot);
+        glow(&p, center, size * 2.1, c.accent);
+        if state == State::Speaking || thinking {
+            p.circle_filled(center, size, c.accent);
+        } else {
+            let color = if self.muted { c.edge } else { c.accent };
+            p.circle_filled(center, size, c.card);
+            p.circle_stroke(center, size, Stroke::new(3.0_f32, color));
+            p.circle_filled(center, size * (0.18 + 0.6 * level), color);
+        }
+        let talking = state == State::Speaking || self.busy;
+        if talking {
+            hit.clone().on_hover_text("Interrupt · Esc");
+        }
+        let esc = self.dialog.is_none() && ctx.input(|i| i.key_pressed(Key::Escape));
+        if talking && (hit.clicked() || esc) {
+            self.interrupt();
+        }
+        p.text(
+            pos2(x, center.y + base * 1.75),
+            Align2::CENTER_CENTER,
+            label,
+            mono(13.),
+            c.accent,
+        );
+        // Captions: the end of what was said last.
+        let w = (r.width() - 64.).min(620.);
+        let row = r.bottom() - 84.;
+        let line = |s: &str, color| {
+            let from = s.char_indices().rev().nth(219).map_or(0, |(i, _)| i);
+            let cut = if from > 0 { "…" } else { "" };
+            let mut job = egui::text::LayoutJob::simple(
+                format!("{cut}{}", s[from..].trim()),
+                FontId::proportional(16.),
+                color,
+                w,
+            );
+            job.halign = Align::Center;
+            p.layout_job(job)
+        };
+        if let Some(t) = self.chat().and_then(|a| a.turns.last()) {
+            let (you, reply) = (line(&t.user, c.dim), line(&t.answer, c.ink));
+            let top = center.y + base * 1.75 + 28.;
+            let gap = you.size().y + 12.;
+            let view = p.with_clip_rect(Rect::from_x_y_ranges(r.x_range(), top..=row - 34.));
+            view.galley(pos2(x, top), you, c.dim);
+            view.galley(pos2(x, top + gap), reply, c.ink);
+        }
+        if !self.notice.is_empty() {
+            p.text(
+                pos2(x, row - 20.),
+                Align2::CENTER_CENTER,
+                &self.notice,
+                FontId::proportional(13.),
+                c.warn,
+            );
+        }
+        let voice = VOICES[self.data.voice.min(VOICES.len() - 1)].name;
+        let voice = format!("VOICE: {}", voice.to_uppercase());
+        let first = match (push, self.muted) {
+            (true, _) => "HOLD TO TALK",
+            (_, true) => "UNMUTE",
+            _ => "MUTE",
+        };
+        let left = x - 238.;
+        let talk = control(ui, "mute", rect(left, row, 140., 44.), first, c);
+        if push {
+            let key = self.dialog.is_none() && ctx.input(|i| i.key_down(Key::F2));
+            self.hold(key || talk.is_pointer_button_down_on());
+        } else if talk.clicked() {
+            self.muted = !self.muted;
+            if let Some(v) = &self.voice {
+                v.mute(self.muted);
+            }
+        }
+        if control(ui, "voices", rect(left + 148., row, 180., 44.), &voice, c).clicked() {
+            self.dialog = Some(Dialog::Voices);
+        }
+        let end = rect(left + 336., row, 140., 44.);
+        let resp = mouse(ui, "hangup", end);
+        p.rect_filled(end, 0, if resp.hovered() { c.ink } else { c.down });
+        p.text(
+            end.center(),
+            Align2::CENTER_CENTER,
+            "END CALL",
+            mono(12.5),
+            if resp.hovered() {
+                c.page
+            } else {
+                Color32::BLACK
+            },
+        );
+        if resp.clicked() {
+            self.toggle_voice(&ctx);
+        }
+    }
+    fn voices(&mut self, ui: &mut Ui, c: Palette) {
+        ui.columns(2, |cols| {
+            for (i, v) in VOICES.iter().enumerate() {
+                if option(&mut cols[i % 2], i == self.data.voice, v.name, v.detail, c) {
+                    self.data.voice = i;
+                    self.save();
+                    let ctx = cols[0].ctx().clone();
+                    self.sample(&ctx);
+                }
+            }
+        });
     }
     fn transcript(&mut self, ui: &mut Ui, r: Rect, accent: Color32) {
         let c = self.pal();
@@ -1090,6 +1475,11 @@ impl App {
     }
 
     fn center(&mut self, ui: &mut Ui, r: Rect) {
+        // An approval needs its card, so it shows the chat until it is answered.
+        if self.voice.is_some() && !self.asking {
+            return self.call(ui, r);
+        }
+        self.hold(false);
         let c = self.pal();
         let p = ui.painter().clone();
         let w = (r.width() - 64.).min(860.);
@@ -1376,7 +1766,8 @@ impl App {
         let c = self.pal();
         let popup=Modal::new(Id::new("dialog")).frame(Frame::new().fill(c.card).stroke(Stroke::new(1.0_f32,c.ink)).inner_margin(22)).show(ctx,|ui|{
             ui.set_width(475.);
-            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::About=>("On this device","DONE"),Dialog::Models=>("Local models","DONE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE")};
+            let tall=(ctx.content_rect().height()-190.).min(560.);
+            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::About=>("On this device","DONE"),Dialog::Models=>("Local models","DONE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Help=>("Guide","DONE")};
             ui.label(RichText::new(name).font(title(22.)));
             ui.add_space(4.);
             match d {
@@ -1413,12 +1804,28 @@ impl App {
                     });
                     ui.label(text("DOWNLOAD fetches the URL over HTTPS. Local file copies a GGUF already on this PC.",13.,c.dim));
                 }
-                Dialog::Settings=>{
+                Dialog::Settings=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|{
                     ui.label(text("AGENT ACTIONS",12.,c.accent).font(mono(12.)));
                     if option(ui,!self.data.auto,"Confirm each action","Commands, file writes, web searches and page fetches wait for your approval. Recommended.",c){self.data.auto=false;self.always=false;self.save();}
                     if option(ui,self.data.auto,"Autonomous","The agent acts without asking. A local model can delete or overwrite files by mistake, and a web page it reads could mislead it. There is no undo.",c){self.data.auto=true;self.save();}
                     ui.label(text("Applies to every chat in Agent mode, starting with the next message. Chat mode never uses tools.",13.,c.dim));
+                    ui.add_space(4.);
+                    ui.label(text("VOICE",12.,c.accent).font(mono(12.)));
+                    self.voices(ui,c);
+                    ui.add_space(4.);
+                    ui.label(text("CALLS",12.,c.accent).font(mono(12.)));
+                    let push=self.data.push_to_talk;
+                    if option(ui,!push,"Hands-free","Just talk. Pause when you are done, and talk over a reply to interrupt it.",c){self.data.push_to_talk=false;}
+                    if option(ui,push,"Push to talk","The microphone records only while you hold F2 or the button.",c){self.data.push_to_talk=true;}
+                    if push!=self.data.push_to_talk{self.save();if self.voice.is_some(){self.start_voice(ctx);}}
+                });}
+                Dialog::Help=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|guide(ui,c));}
+                Dialog::Voice=>{
+                    ui.label("Calls need two local models: Whisper to hear you (148 MB) and Kokoro to speak with natural voices (350 MB).");
+                    ui.label(text("They come from huggingface.co and github.com and are checked by size and SHA-256. After that, calls work offline and nothing you say leaves this PC. Recordings stay in memory and are never saved.",14.,c.dim));
+                    if !self.catalog.note.is_empty(){ui.label(text(&self.catalog.note,13.,c.accent));}
                 }
+                Dialog::Voices=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|self.voices(ui,c));}
                 Dialog::Rename=>{ui.add(TextEdit::singleline(&mut self.edit).desired_width(f32::INFINITY).char_limit(90));}
                 Dialog::Delete=>{ui.label("This removes the conversation from your encrypted library. This action cannot be undone.");}
                 Dialog::About=>{
@@ -1442,7 +1849,8 @@ impl App {
                         Dialog::Delete=>{self.data.chats.remove(self.active.unwrap());self.switch(ctx,false,None);self.save();}
                         Dialog::Install(i)=>{self.catalog.start(i,None);self.dialog=Some(Dialog::Models);return;}
                         Dialog::Custom=>{let url=self.cm_url.trim().to_string();if !url.is_empty(){self.add_custom(Source::Url(url),0);}return;}
-                        Dialog::About|Dialog::Models|Dialog::Settings=>()
+                        Dialog::Voice=>{self.catalog.start_speech();return;}
+                        Dialog::About|Dialog::Models|Dialog::Settings|Dialog::Voices|Dialog::Help=>()
                     }
                     self.dialog=None;
                 }
@@ -1453,19 +1861,65 @@ impl App {
                     let bytes=std::fs::metadata(&path).map(|m|m.len()).unwrap_or(0);
                     self.add_custom(Source::File(path),bytes);
                 }
-                if !matches!(d,Dialog::About|Dialog::Models|Dialog::Settings)&&ui.button("CANCEL").clicked(){self.dialog=None;}
+                if !matches!(d,Dialog::About|Dialog::Models|Dialog::Settings|Dialog::Voices|Dialog::Help)&&ui.button("CANCEL").clicked(){self.dialog=None;}
             });
         });
         if popup.should_close() {
             self.dialog = None;
         }
         if self.dialog.is_none() {
+            self.preview = None;
             self.edit.clear();
             self.focus = true;
         }
     }
 }
 
+const GUIDE: [(&str, &str); 9] = [
+    (
+        "CHAT",
+        "Type a message and press **Enter**. **Shift + Enter** adds a line, **Esc** stops a reply, spoken or written, and **Ctrl + N** starts a new chat. The **Effort** slider trades speed for longer thinking and answers. **Retry** replaces the last reply. Past chats are in the sidebar, where you can search, rename or delete them.",
+    ),
+    (
+        "AGENT MODE",
+        "Switch a chat from **Chat** to **Agent** under the message box, then describe a task. The agent works in steps and shows each one with its result. It starts in your home folder. To work elsewhere, ask it to change to that folder.\n\nIts tools:\n`run`  runs a Windows command\n`read`  reads a text file\n`write`  creates or replaces a file\n`list`  lists a folder\n`cd`  changes the working folder\n`search`  searches the web\n`web`  reads a web page",
+    ),
+    (
+        "CONFIRM OR AUTONOMOUS",
+        "By default the agent waits for you before it runs a command, writes a file, searches or opens a page. The card shows exactly what it wants to do. **Approve** allows that one action, **Deny** refuses it, and **Always this session** allows everything until you switch chats or close the app.\n\n**Settings** can turn on **Autonomous**, which never asks. Local models make mistakes and there is no undo, so keep important files backed up.",
+    ),
+    (
+        "INTERNET",
+        "Only Agent mode goes online. A search sends your query to DuckDuckGo and, if that finds nothing, to Wikipedia. Reading a page contacts that site. Commands the agent runs may also use the network. The model itself always runs on this PC.",
+    ),
+    (
+        "CALLS AND VOICES",
+        "Press **Call** under the message box and just talk, like a phone call. Replies are short and spoken in a natural voice, and the model hears you again as soon as it finishes. Talk over it, or click the dot, to interrupt. **Mute** pauses the microphone. The whole call is written into the chat when you hang up. The first call downloads the speech models.\n\nPick one of ten voices from the call screen or **Settings**; choosing one plays a sample. **Settings** also has **Push to talk**, which records only while you hold **F2** or the button. Headphones work best, because loud speakers can drown you out.\n\nAgent chats work on calls too, but approvals always need a click. Calls are in English. Audio is never saved or sent anywhere.",
+    ),
+    (
+        "INCOGNITO",
+        "**Incognito** turns the app purple and keeps the chat in memory only. Saved notes, history and copying are off, and the window asks Windows to block screen capture. Leaving discards the chat. In Agent mode, files it writes and sites it visits still leave traces outside the app.",
+    ),
+    (
+        "MEMORY",
+        "**Memory** in the sidebar is a note you write about yourself or your preferences. It is added to every regular chat. The app never writes to it. Clear it and save to forget.",
+    ),
+    (
+        "MODELS",
+        "Open **Models** to switch or install. Catalog models download with one click and are verified. **Add a model** accepts any GGUF file or link, so only add files you trust, and pick the matching prompt format. Bigger models answer better but need more graphics memory.",
+    ),
+    (
+        "UNCENSORED MODELS",
+        "Models marked **Uncensored** have had their refusals removed. The app adds no content filter of its own, in Chat or Agent mode. Approvals exist only to protect your files. Check these models' answers with extra care.",
+    ),
+];
+fn guide(ui: &mut Ui, c: Palette) {
+    for (name, body) in GUIDE {
+        ui.label(text(name, 12., c.accent).font(mono(12.)));
+        message(ui, body, c);
+        ui.add_space(10.);
+    }
+}
 // What the model said before its tool call. The call itself is shown as a card.
 fn before_call(s: &str) -> &str {
     s.split("<tool_call>").next().unwrap_or("").trim()
@@ -1548,7 +2002,12 @@ fn step(
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.tick();
+        self.listen(ctx);
         self.catalog.poll(ctx);
+        if self.dialog == Some(Dialog::Voice) && self.catalog.speech_ready() {
+            self.dialog = None;
+            self.start_voice(ctx);
+        }
         if let Some(m) = self.catalog.finished_custom.take() {
             self.data.custom.push(m);
             self.save();
@@ -1659,6 +2118,31 @@ mod privacy {
     use super::*;
     use std::fs;
 
+    #[test]
+    fn speech_waits_its_turn_and_never_approves() {
+        let dir = std::env::temp_dir().join(format!("emancipated-voice-{}", std::process::id()));
+        let ctx = Context::default();
+        let (tx, requests) = mpsc::channel();
+        let (_responses, rx) = mpsc::channel();
+        let mut app = App::with_channels(dir.clone(), tx, rx);
+        app.heard = "first question".into();
+        app.listen(&ctx);
+        assert_eq!(requests.recv().unwrap().turns[0].user, "first question");
+        app.heard = "second".into();
+        app.listen(&ctx);
+        assert!(app.busy && app.input.is_empty(), "waits for the reply");
+        app.asking = true;
+        app.listen(&ctx);
+        assert!(app.asking && requests.try_recv().is_err());
+        assert_eq!(app.input, "second", "kept as a draft");
+        app.busy = false;
+        app.heard = "spoken in incognito".into();
+        app.switch(&ctx, false, None);
+        app.listen(&ctx);
+        assert!(requests.try_recv().is_err());
+        drop(app);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn agent_asks_and_remembers_for_the_session() {
         let dir = std::env::temp_dir().join(format!("emancipated-agent-{}", std::process::id()));

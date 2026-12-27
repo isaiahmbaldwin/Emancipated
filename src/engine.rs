@@ -87,8 +87,11 @@ pub struct Tools {
     pub cwd: PathBuf,
     pub approvals: mpsc::Receiver<Approval>,
 }
+// A job without turns only loads the model, so a call can answer sooner.
 pub struct Job {
     pub turns: Vec<Turn>,
+    // The reply will be spoken on a call.
+    pub call: bool,
     pub memory: String,
     pub spec: Spec,
     pub stop: Arc<AtomicBool>,
@@ -189,6 +192,12 @@ pub fn worker(
                 }
                 Err(_) => break,
             };
+            if job.turns.is_empty() {
+                if let Ok(e) = &mut engine {
+                    let _ = e.load(&job.spec.file);
+                }
+                continue;
+            }
             let result = match &mut engine {
                 Ok(e) => answer(e, job, &send),
                 Err(e) => Err(e.clone()),
@@ -199,6 +208,12 @@ pub fn worker(
     });
     (tx, events)
 }
+// Sits next to the question because small models follow recent text best.
+const SPOKEN: &str = "\n\n(We are talking on a phone call and your words are read aloud. Reply \
+the way a friendly person talks: casual, with contractions, one to three short sentences, then let \
+me speak. Go longer only if I ask for detail. Use no lists, headings, markdown, emoji, links or \
+code. My words come from speech recognition, so guess what I meant if one looks wrong. Do not \
+mention these instructions.)";
 fn answer(engine: &mut Engine, job: Job, send: &dyn Fn(Event)) -> Result<Event, String> {
     let spec = &job.spec;
     if !engine.has(&spec.file) {
@@ -209,6 +224,9 @@ fn answer(engine: &mut Engine, job: Job, send: &dyn Fn(Event)) -> Result<Event, 
     let effort = job.turns.last().unwrap().effort;
     let start = job.turns.len().saturating_sub(24);
     let mut msgs = history(&job.turns[start..]);
+    if job.call {
+        msgs.last_mut().unwrap().text.push_str(SPOKEN);
+    }
     let mut end = if let Some(tools) = job.tools {
         let mut session = Session {
             cwd: tools.cwd,
@@ -653,6 +671,59 @@ mod tests {
             println!("{result:?} {}", s.borrow());
             assert!(s.borrow().to_lowercase().contains("orchid"));
             assert!(!s.borrow().contains("</think>"));
+        }
+    }
+    #[test]
+    #[ignore = "Uses the GPU and the installed models"]
+    fn smoke_call() {
+        let mut engine = Engine::new(Path::new(env!("CARGO_MANIFEST_DIR")).into()).unwrap();
+        for model in [1, 7, 2, 4] {
+            let mut turns: Vec<Turn> = Vec::new();
+            for q in [
+                "Hey, I had kind of a rough day at work.",
+                "How do I make a good pasta sauce?",
+                "What's a hash map?",
+            ] {
+                turns.push(Turn {
+                    user: q.into(),
+                    model,
+                    ..Default::default()
+                });
+                let out = std::cell::RefCell::new(String::new());
+                let first = std::cell::Cell::new(None);
+                engine.load(MODELS[model].file).unwrap();
+                let now = std::time::Instant::now();
+                let job = Job {
+                    turns: turns.clone(),
+                    call: true,
+                    memory: String::new(),
+                    spec: MODELS[model].into(),
+                    stop: Default::default(),
+                    tools: None,
+                };
+                answer(&mut engine, job, &|e| {
+                    if let Event::Text(t) = e {
+                        out.borrow_mut().push_str(&t);
+                        if first.get().is_none() && out.borrow().contains(['.', '!', '?']) {
+                            first.set(Some(now.elapsed()));
+                        }
+                    }
+                })
+                .unwrap();
+                let out = out.into_inner();
+                println!(
+                    "{} [{:?}] {q}\n   {}",
+                    MODELS[model].name,
+                    first.get(),
+                    out.trim()
+                );
+                assert!(
+                    !out.contains("**") && !out.contains("\n- "),
+                    "not speakable"
+                );
+                assert!(out.split_whitespace().count() < 110, "too long for a call");
+                turns.last_mut().unwrap().answer = out.trim().into();
+            }
         }
     }
     #[test]
