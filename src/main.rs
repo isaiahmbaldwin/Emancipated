@@ -2,7 +2,9 @@
 use eframe::egui::{self, *};
 use emancipated::agent::Approval;
 use emancipated::catalog::{self, Catalog, CustomModel, MODELS, Source, Template};
+use emancipated::desktop;
 use emancipated::engine::{self, Event as Reply, Job, Spec, Step, Tools, Turn, cap};
+use emancipated::freedom::{self, Brain, CLOUD, LOCAL};
 use emancipated::style::{self, *};
 use emancipated::vault::{Chat, Library, Vault};
 use emancipated::voice::{self, Mode, State, VOICES, Voice};
@@ -16,7 +18,8 @@ use std::{
     },
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    SW_RESTORE, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE,
+    WDA_NONE,
 };
 use zeroize::Zeroize;
 
@@ -34,8 +37,46 @@ enum Dialog {
     Voice,
     Voices,
     Help,
+    Freedom,
+}
+// Freedom mode turns the window into a small bar above the other apps.
+struct Free {
+    session: freedom::Session,
+    // Who said a line, for its color: the user, the model, or an action.
+    log: Vec<(Line, String)>,
+    status: String,
+    asking: bool,
+    busy: bool,
+    // The window to go back to: its place, and whether it was maximized.
+    old: Option<(Rect, bool)>,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Line {
+    You,
+    Freedom,
+    Act,
+}
+const BAR: Vec2 = vec2(640., 240.);
+const SMALLEST: Vec2 = vec2(810., 600.);
+// Set by the global shortcut, which arrives on another thread.
+static SUMMONED: AtomicBool = AtomicBool::new(false);
+static WINDOW: std::sync::OnceLock<(Context, isize)> = std::sync::OnceLock::new();
+extern "C" fn summon() {
+    SUMMONED.store(true, Ordering::Relaxed);
+    if let Some((ctx, window)) = WINDOW.get() {
+        unsafe {
+            ShowWindow(*window as _, SW_RESTORE);
+            SetForegroundWindow(*window as _);
+        }
+        ctx.request_repaint();
+    }
 }
 struct App {
+    free: Option<Free>,
+    // Whether Claude Code and Codex were found when the dialog opened.
+    clouds: [bool; 2],
+    // How connecting another AI tool went, written by its thread.
+    linked: Arc<std::sync::Mutex<String>>,
     catalog: Catalog,
     owner: isize,
     caption_light: Option<bool>,
@@ -149,6 +190,9 @@ impl App {
             muted: false,
             since: std::time::Instant::now(),
             preview: None,
+            free: None,
+            clouds: [false; 2],
+            linked: Default::default(),
             heard: String::new(),
             reading: false,
             spoken: 0,
@@ -400,6 +444,7 @@ impl App {
             stop: self.stop.clone(),
             tools,
             call: self.voice.is_some(),
+            direct: None,
         };
         self.approve = Some(approve);
         self.busy = self.tx.send(job).is_ok();
@@ -422,7 +467,9 @@ impl App {
         };
         let voice = self.speech(ctx, mode);
         let fresh = self.chat().is_none_or(|c| c.turns.is_empty());
-        let hello = if fresh {
+        let hello = if self.free.is_some() {
+            "I'm listening."
+        } else if fresh {
             "Hey! What's on your mind?"
         } else {
             "Hey, I'm here. Go ahead."
@@ -432,7 +479,7 @@ impl App {
         self.muted = false;
         self.since = std::time::Instant::now();
         // Load the model while the greeting plays.
-        if !self.busy && self.model_ready(self.model) {
+        if !self.busy && self.free.is_none() && self.model_ready(self.model) {
             let _ = self.tx.send(Job {
                 turns: Vec::new(),
                 call: true,
@@ -440,6 +487,7 @@ impl App {
                 spec: self.spec(self.model),
                 stop: Default::default(),
                 tools: None,
+                direct: None,
             });
         }
     }
@@ -547,6 +595,10 @@ impl App {
         }
         self.read_aloud(!self.busy);
         self.reading &= self.busy;
+        if self.free.is_some() {
+            let said = std::mem::take(&mut self.heard);
+            self.tell_freedom(&said);
+        }
         // Never treat speech as an answer to an approval: leave it as a draft.
         if !self.heard.is_empty() && self.dialog.is_none() && (!self.busy || self.asking) {
             if !self.input.is_empty() {
@@ -569,6 +621,411 @@ impl App {
         }
         if self.voice.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
+    }
+    // Where Freedom's brain comes from, by its number in the library.
+    fn brain_name(&self, i: usize) -> String {
+        match i.checked_sub(LOCAL) {
+            Some(m) => self.model_name(m.min(self.model_count() - 1)),
+            None => CLOUD[i.min(CLOUD.len() - 1)].name.into(),
+        }
+    }
+    fn open_freedom(&mut self) {
+        if self.private.is_some() {
+            self.notice = "Freedom mode is off in Incognito. Leave it first.".into();
+            return;
+        }
+        self.clouds = [
+            freedom::claude_exe().is_some(),
+            freedom::codex_exe().is_some(),
+        ];
+        self.dialog = Some(Dialog::Freedom);
+    }
+    fn begin_freedom(&mut self, ctx: &Context) {
+        self.stop_voice();
+        self.dialog = None;
+        self.input.clear();
+        let which = self.data.brain;
+        let make: Box<dyn Fn() -> Result<Brain, String> + Send> = match which.checked_sub(LOCAL) {
+            None => Box::new(move || Brain::cloud(&CLOUD[which.min(CLOUD.len() - 1)])),
+            Some(i) => {
+                let (tx, i) = (self.tx.clone(), i.min(self.model_count() - 1));
+                let (name, file) = (self.spec(i).name, self.spec(i).file);
+                let (template, budget) = (self.spec(i).template, self.spec(i).budget);
+                Box::new(move || {
+                    let (name, file) = (name.clone(), file.clone());
+                    Ok(Brain::local(engine::direct(tx.clone(), move || Spec {
+                        name: name.clone(),
+                        file: file.clone(),
+                        template,
+                        budget,
+                    })))
+                })
+            }
+        };
+        let wake = ctx.clone();
+        let session = freedom::Session::begin(make, self.data.auto, move || wake.request_repaint());
+        let (old, screen) = ctx.input(|i| {
+            let v = i.viewport();
+            (
+                v.outer_rect.map(|r| (r, v.maximized.unwrap_or(false))),
+                v.monitor_size.unwrap_or(vec2(1920., 1080.)),
+            )
+        });
+        self.free = Some(Free {
+            session,
+            log: Vec::new(),
+            status: String::new(),
+            asking: false,
+            busy: false,
+            old,
+        });
+        self.focus = true;
+        for c in [
+            ViewportCommand::Maximized(false),
+            ViewportCommand::MinInnerSize(BAR),
+            ViewportCommand::Decorations(false),
+            ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop),
+            ViewportCommand::InnerSize(BAR),
+            ViewportCommand::OuterPosition(pos2((screen.x - BAR.x) / 2., screen.y - BAR.y - 64.)),
+            ViewportCommand::Focus,
+        ] {
+            ctx.send_viewport_cmd(c);
+        }
+    }
+    fn end_freedom(&mut self, ctx: &Context) {
+        let Some(free) = self.free.take() else {
+            return;
+        };
+        self.stop_voice();
+        self.input.clear();
+        self.focus = true;
+        for c in [
+            ViewportCommand::WindowLevel(WindowLevel::Normal),
+            ViewportCommand::Decorations(true),
+            ViewportCommand::MinInnerSize(SMALLEST),
+        ] {
+            ctx.send_viewport_cmd(c);
+        }
+        if let Some((place, maximized)) = free.old {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(1170., 780.)));
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(place.min));
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(maximized));
+        }
+    }
+    fn tell_freedom(&mut self, task: &str) {
+        let task = task.trim();
+        let Some(free) = self.free.as_mut().filter(|_| !task.is_empty()) else {
+            return;
+        };
+        let word = task.trim_end_matches(['.', '!']).to_lowercase();
+        if free.busy && ["stop", "cancel", "stop it"].contains(&word.as_str()) {
+            free.session.stop();
+            return;
+        }
+        free.log.push((Line::You, task.into()));
+        free.session.tell(task, free.busy);
+        free.busy = true;
+        free.status = "Looking".into();
+    }
+    fn tick_freedom(&mut self) {
+        let voice = self.voice.as_ref();
+        let Some(free) = &mut self.free else { return };
+        while let Ok(e) = free.session.events.try_recv() {
+            match e {
+                Reply::Text(t) => {
+                    if let Some(v) = voice {
+                        v.say(&voice::speakable(&t, 0, true).0, self.data.voice);
+                    }
+                    free.log.push((Line::Freedom, t));
+                    free.status = "Working".into();
+                }
+                Reply::Step(s) => {
+                    free.log
+                        .push((Line::Act, format!("{}  {}", s.tool, s.detail)));
+                    free.status = "Working".into();
+                }
+                Reply::Ask => {
+                    free.asking = true;
+                    free.status = "Needs your approval".into();
+                    if let Some(v) = voice {
+                        v.say("Is this okay? Please check the screen.", self.data.voice);
+                    }
+                    continue;
+                }
+                Reply::Status(s) => free.status = s,
+                Reply::End { .. } | Reply::Error(_) => {
+                    if let Reply::Error(e) = e {
+                        free.log.push((Line::Freedom, e));
+                    }
+                    free.busy = false;
+                    free.status.clear();
+                }
+                _ => {}
+            }
+            free.asking = false;
+        }
+        let extra = free.log.len().saturating_sub(200);
+        free.log.drain(..extra);
+    }
+    fn freedom_bar(&mut self, ui: &mut Ui) {
+        let c = self.pal();
+        let ctx = ui.ctx().clone();
+        let r = ui.max_rect();
+        let p = ui.painter().clone();
+        let voice = self.voice.as_ref().map(|v| (v.state(), v.level()));
+        let name = self.brain_name(self.data.brain).to_uppercase();
+        p.rect_filled(r, 0, c.card);
+        outline(&p, r, c.accent);
+        let head = rect(r.left(), r.top(), r.width(), 40.);
+        let grip = ui.interact(head, ui.id().with("grip"), Sense::drag());
+        if grip.drag_started() {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        let free = self.free.as_ref().unwrap();
+        let (busy, asking) = (free.busy, free.asking);
+        let beat = ctx.input(|i| i.time) as f32;
+        let level = voice.map_or(0., |v| v.1);
+        let size = 6. + 5. * level + if busy { 1.5 * (beat * 5.).sin() } else { 0. };
+        let dot = pos2(r.left() + 22., head.center().y);
+        glow(&p, dot, 22., c.accent);
+        p.circle_filled(dot, size, c.accent);
+        let title = p.text(
+            dot + vec2(18., 0.),
+            Align2::LEFT_CENTER,
+            "FREEDOM",
+            mono(13.),
+            c.ink,
+        );
+        let state = match voice.map(|v| v.0) {
+            _ if !free.status.is_empty() => free.status.to_uppercase(),
+            Some(State::Loading) => "CONNECTING".into(),
+            Some(State::Hearing | State::Ready) if !self.data.push_to_talk => "LISTENING".into(),
+            _ => name,
+        };
+        p.text(
+            title.right_center() + vec2(14., 0.),
+            Align2::LEFT_CENTER,
+            state,
+            mono(11.5),
+            if asking { c.warn } else { c.dim },
+        );
+        let mut x = r.right() - 8.;
+        let mut top = |ui: &Ui, id: &str, label: &str, w: f32| {
+            x -= w;
+            let hit = control(ui, id, rect(x, r.top() + 7., w, 26.), label, c);
+            x -= 6.;
+            hit
+        };
+        let exit = top(ui, "free-exit", "EXIT", 56.).on_hover_text("Back to Emancipated");
+        let small = top(ui, "free-min", "—", 34.).on_hover_text("Minimize");
+        let brain = top(ui, "free-brain", "BRAIN", 62.).on_hover_text("Choose what runs Freedom");
+        let label = match voice {
+            Some(_) if self.data.push_to_talk => "HOLD",
+            Some(_) => "MIC ON",
+            None => "VOICE",
+        };
+        let mic = top(ui, "free-mic", label, 68.).on_hover_text("Talk instead of typing");
+        if self.voice.is_some() && self.data.push_to_talk {
+            self.hold(mic.is_pointer_button_down_on());
+            if mic.secondary_clicked() {
+                self.stop_voice();
+            }
+        } else if mic.clicked() {
+            if !self.catalog.speech_ready() {
+                self.free.as_mut().unwrap().log.push((
+                    Line::Freedom,
+                    "Set up calls in the main window first. That installs the speech models."
+                        .into(),
+                ));
+            } else {
+                self.toggle_voice(&ctx);
+            }
+        }
+        let foot = rect(r.left() + 10., r.bottom() - 48., r.width() - 20., 38.);
+        let mut answer = None;
+        let free = self.free.as_ref().unwrap();
+        let body = Rect::from_min_max(
+            pos2(r.left() + 16., head.bottom() + 2.),
+            pos2(r.right() - 10., foot.top() - 8.),
+        );
+        let mut pane = box_ui(ui, "free-log", body);
+        ScrollArea::vertical()
+            .stick_to_bottom(true)
+            .auto_shrink([false, false])
+            .show(&mut pane, |ui| {
+                ui.set_width(body.width() - 14.);
+                ui.spacing_mut().item_spacing.y = 5.;
+                if free.log.is_empty() {
+                    ui.label(text(
+                        "Tell it what to do on this PC. It works in your real apps with the mouse \
+                         and keyboard. Move the mouse to pause it. Press Esc twice to stop. \
+                         Ctrl + Shift + Space opens it from anywhere.",
+                        14.,
+                        c.dim,
+                    ));
+                }
+                for (who, line) in &free.log {
+                    let line = cap(line.clone(), 600);
+                    ui.add(
+                        Label::new(match who {
+                            Line::You => text(line, 14.5, c.dim),
+                            Line::Freedom => text(line, 14.5, c.ink),
+                            Line::Act => text(line, 12., c.accent).font(mono(12.)),
+                        })
+                        .wrap(),
+                    );
+                }
+                if asking {
+                    ui.horizontal(|ui| {
+                        for (label, value) in [
+                            ("ALLOW", Approval::Yes),
+                            ("DENY", Approval::No),
+                            ("ALWAYS THIS SESSION", Approval::Always),
+                        ] {
+                            if ui.button(label).clicked() {
+                                answer = Some(value);
+                            }
+                        }
+                    });
+                }
+            });
+        let go = rect(foot.right() - 76., foot.top(), 76., foot.height());
+        let field = Rect::from_min_max(foot.min, pos2(go.left() - 8., foot.bottom()));
+        p.rect_filled(field, 0, c.page);
+        outline(&p, field, c.edge);
+        let id = Id::new("free-input");
+        let enter = ctx.memory(|m| m.has_focus(id))
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        let edit = ui.put(
+            field.shrink2(vec2(12., 8.)),
+            TextEdit::singleline(&mut self.input)
+                .id(id)
+                .frame(false)
+                .font(FontId::proportional(15.))
+                .hint_text(text(
+                    if busy {
+                        "Add something…"
+                    } else {
+                        "What should I do?"
+                    },
+                    15.,
+                    c.dim,
+                )),
+        );
+        if self.focus {
+            edit.request_focus();
+            self.focus = false;
+        }
+        let stop = busy && self.input.is_empty();
+        let hit = mouse(ui, "free-go", go);
+        p.rect_filled(go, 0, if stop { c.down } else { c.pick });
+        p.text(
+            go.center(),
+            Align2::CENTER_CENTER,
+            if stop { "STOP" } else { "GO" },
+            mono(13.),
+            Color32::BLACK,
+        );
+        if stop && hit.clicked() {
+            self.free.as_ref().unwrap().session.stop();
+            self.hush();
+        } else if hit.clicked() || enter {
+            let task = std::mem::take(&mut self.input);
+            self.tell_freedom(&task);
+            edit.request_focus();
+        }
+        if let Some(a) = answer {
+            let free = self.free.as_mut().unwrap();
+            free.session.answer(a);
+            free.asking = false;
+            free.status = "Working".into();
+        }
+        if small.clicked() {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+        if exit.clicked() || brain.clicked() {
+            self.end_freedom(&ctx);
+            if brain.clicked() {
+                self.open_freedom();
+            }
+        }
+        if busy || self.voice.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(40));
+        }
+    }
+    // Register the MCP server with the tools that have a command for it.
+    fn connections(&mut self, ui: &mut Ui, c: Palette) {
+        ui.label(text("OTHER AI TOOLS", 12., c.accent).font(mono(12.)));
+        ui.label(text("Let Claude Code, ChatGPT and other tools on this PC use your local models, see your screen and run Freedom tasks through MCP. Risky actions still ask you first.",13.,c.dim));
+        let server = self.root.join("emancipated-cli.exe");
+        ui.horizontal(|ui| {
+            for (label, chatgpt) in [("ADD TO CLAUDE CODE", false), ("ADD TO CHATGPT", true)] {
+                if ui.button(label).clicked() {
+                    let (linked, server, ctx) =
+                        (self.linked.clone(), server.clone(), ui.ctx().clone());
+                    *linked.lock().unwrap() = "Connecting…".into();
+                    std::thread::spawn(move || {
+                        let note = freedom::connect(chatgpt, &server);
+                        *linked.lock().unwrap() = note;
+                        ctx.request_repaint();
+                    });
+                }
+            }
+            if ui
+                .button("COPY SETUP")
+                .on_hover_text("For any other MCP tool")
+                .clicked()
+            {
+                ui.ctx().copy_text(freedom::setup(&server));
+                *self.linked.lock().unwrap() =
+                    "Copied. Paste it into the tool's MCP settings.".into();
+            }
+        });
+        let note = self.linked.lock().unwrap().clone();
+        if !note.is_empty() {
+            ui.label(text(note, 13., c.accent));
+        }
+    }
+    fn freedom_setup(&mut self, ui: &mut Ui, c: Palette) {
+        ui.label(text("Freedom works in your real apps for you: it sees the screen and uses the mouse, keyboard, files and commands. It asks before it sends, deletes, buys, installs or runs anything.",14.,c.dim));
+        if self.data.auto {
+            ui.label(text(
+                "Autonomous is on in Settings, so it will not ask.",
+                14.,
+                c.warn,
+            ));
+        }
+        ui.label(text("With Claude or ChatGPT, pictures of your screen and the text of your requests go to that company under your own account. Close anything you do not want seen. Local models send nothing.",13.,c.dim));
+        ui.label(text("WHAT RUNS IT", 12., c.accent).font(mono(12.)));
+        for (i, b) in CLOUD.iter().enumerate() {
+            let chatgpt = b.detail.contains("ChatGPT");
+            let ready = self.clouds[usize::from(chatgpt)];
+            let detail = match (ready, chatgpt) {
+                (true, _) => b.detail,
+                (_, false) => "Install Claude Code and sign in with your plan",
+                (_, true) => "Install the ChatGPT app and sign in with your plan",
+            };
+            if option(ui, self.data.brain == i, b.name, detail, c) && ready {
+                self.data.brain = i;
+                self.save();
+            }
+        }
+        for i in 0..self.model_count() {
+            // Models that always think first are too slow for this.
+            if self.model_ready(i) && self.spec(i).budget[0] == 0 {
+                let name = self.model_name(i);
+                let path = self.root.join("models").join(self.spec(i).file);
+                let small = path.metadata().is_ok_and(|m| m.len() < 4_500_000_000);
+                let detail = match small {
+                    true => "On this PC · private · too small for most tasks, not recommended",
+                    false => "On this PC · private · simple tasks only, makes more mistakes",
+                };
+                if option(ui, self.data.brain == LOCAL + i, &name, detail, c) {
+                    self.data.brain = LOCAL + i;
+                    self.save();
+                }
+            }
         }
     }
     fn decide(&mut self, choice: Approval) {
@@ -711,6 +1168,10 @@ impl App {
                 "SETTINGS",
                 if self.data.auto { "AUTO" } else { "CONFIRM" }.into(),
             ),
+            (
+                "FREEDOM",
+                if private { "OFF" } else { "DRIVE THIS PC" }.into(),
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -718,7 +1179,7 @@ impl App {
             let row = rect(x, y + 60. + i as f32 * 43., w, 43.);
             let hit = mouse(ui, ("nav", i), row);
             let active = i == 0 && self.active.is_none();
-            let disabled = i == 2 && private;
+            let disabled = (i == 2 || i == 4) && private;
             p.hline(row.x_range(), row.top(), grid);
             if active {
                 p.rect_filled(row, 0, c.pick);
@@ -753,6 +1214,7 @@ impl App {
                     0 => self.switch(&ctx, private, None),
                     1 => self.dialog = Some(Dialog::Models),
                     3 => self.dialog = Some(Dialog::Settings),
+                    4 => self.open_freedom(),
                     _ => {
                         self.edit = self.data.memory.clone();
                         self.dialog = Some(Dialog::Memory);
@@ -760,7 +1222,7 @@ impl App {
                 }
             }
         }
-        p.hline(r.x_range(), y + 232., edge);
+        p.hline(r.x_range(), y + 275., edge);
         let bottom = r.bottom() - 94.;
         p.hline(r.x_range(), bottom, edge);
         let dot = pos2(x + 22., bottom + 25.);
@@ -810,13 +1272,13 @@ impl App {
                 }
             }
         }
-        let label = pos2(x + 18., y + 261.);
+        let label = pos2(x + 18., y + 304.);
         if private {
             p.text(label, Align2::LEFT_CENTER, "INCOGNITO", mono(12.), c.accent);
             let mut pane = box_ui(
                 ui,
                 "temporary",
-                rect(x + 18., y + 286., w - 36., bottom - y - 288.),
+                rect(x + 18., y + 329., w - 36., bottom - y - 331.),
             );
             pane.label(text(
                 "History, memory and clipboard copying are off.",
@@ -834,7 +1296,7 @@ impl App {
             mono(12.),
             c.dim,
         );
-        let search = rect(x + 18., y + 282., w - 36., 35.);
+        let search = rect(x + 18., y + 325., w - 36., 35.);
         p.rect_filled(search, 0, c.card);
         let sc = search.left_center() + vec2(15., -1.);
         p.circle_stroke(sc, 5., Stroke::new(1.3_f32, c.dim));
@@ -865,7 +1327,7 @@ impl App {
                 self.filter.clear();
             }
         }
-        let mut area = box_ui(ui, "history", rect(x, y + 329., w, bottom - y - 333.));
+        let mut area = box_ui(ui, "history", rect(x, y + 372., w, bottom - y - 376.));
         let q = self.filter.to_lowercase();
         let mut choose = None;
         ScrollArea::vertical().show(&mut area, |ui| {
@@ -906,7 +1368,7 @@ impl App {
             }
             if !found {
                 ui.painter().text(
-                    pos2(x + 18., y + 343.),
+                    pos2(x + 18., y + 386.),
                     Align2::LEFT_CENTER,
                     if q.is_empty() {
                         "No saved chats yet."
@@ -1767,7 +2229,7 @@ impl App {
         let popup=Modal::new(Id::new("dialog")).frame(Frame::new().fill(c.card).stroke(Stroke::new(1.0_f32,c.ink)).inner_margin(22)).show(ctx,|ui|{
             ui.set_width(475.);
             let tall=(ctx.content_rect().height()-190.).min(560.);
-            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::About=>("On this device","DONE"),Dialog::Models=>("Local models","DONE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Help=>("Guide","DONE")};
+            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::About=>("On this device","DONE"),Dialog::Models=>("Local models","DONE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Freedom=>("Freedom mode","START"),Dialog::Help=>("Guide","DONE")};
             ui.label(RichText::new(name).font(title(22.)));
             ui.add_space(4.);
             match d {
@@ -1807,8 +2269,8 @@ impl App {
                 Dialog::Settings=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|{
                     ui.label(text("AGENT ACTIONS",12.,c.accent).font(mono(12.)));
                     if option(ui,!self.data.auto,"Confirm each action","Commands, file writes, web searches and page fetches wait for your approval. Recommended.",c){self.data.auto=false;self.always=false;self.save();}
-                    if option(ui,self.data.auto,"Autonomous","The agent acts without asking. A local model can delete or overwrite files by mistake, and a web page it reads could mislead it. There is no undo.",c){self.data.auto=true;self.save();}
-                    ui.label(text("Applies to every chat in Agent mode, starting with the next message. Chat mode never uses tools.",13.,c.dim));
+                    if option(ui,self.data.auto,"Autonomous","Agent and Freedom modes act without asking. A model can delete or overwrite files by mistake, and a web page it reads could mislead it. There is no undo.",c){self.data.auto=true;self.save();}
+                    ui.label(text("Applies to Agent mode from the next message, and to Freedom mode when you start it. Chat mode never uses tools.",13.,c.dim));
                     ui.add_space(4.);
                     ui.label(text("VOICE",12.,c.accent).font(mono(12.)));
                     self.voices(ui,c);
@@ -1818,6 +2280,8 @@ impl App {
                     if option(ui,!push,"Hands-free","Just talk. Pause when you are done, and talk over a reply to interrupt it.",c){self.data.push_to_talk=false;}
                     if option(ui,push,"Push to talk","The microphone records only while you hold F2 or the button.",c){self.data.push_to_talk=true;}
                     if push!=self.data.push_to_talk{self.save();if self.voice.is_some(){self.start_voice(ctx);}}
+                    ui.add_space(4.);
+                    self.connections(ui,c);
                 });}
                 Dialog::Help=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|guide(ui,c));}
                 Dialog::Voice=>{
@@ -1826,11 +2290,12 @@ impl App {
                     if !self.catalog.note.is_empty(){ui.label(text(&self.catalog.note,13.,c.accent));}
                 }
                 Dialog::Voices=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|self.voices(ui,c));}
+                Dialog::Freedom=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|self.freedom_setup(ui,c));}
                 Dialog::Rename=>{ui.add(TextEdit::singleline(&mut self.edit).desired_width(f32::INFINITY).char_limit(90));}
                 Dialog::Delete=>{ui.label("This removes the conversation from your encrypted library. This action cannot be undone.");}
                 Dialog::About=>{
                     ui.label(text("LOCAL INFERENCE",12.,c.accent).font(mono(12.)));
-                    ui.label("Models run in this process with no server, remote inference or telemetry. The network is used only for downloads you start and for what the agent does in Agent mode: web searches, page fetches and any command that goes online.");
+                    ui.label("Models run in this process with no server, remote inference or telemetry. The one exception is Freedom mode with Claude or ChatGPT, if you choose it, which sends your screen and requests to that company. Otherwise the network is used only for downloads you start and for what Agent and Freedom modes do: web searches, page fetches and any command or app that goes online.");
                     ui.label(text("PRIVACY",12.,c.accent).font(mono(12.)));
                     ui.label("Regular chats and memory are encrypted for your Windows account in %LOCALAPPDATA%\\Emancipated.");
                     ui.label(text("Other programs running as you may access saved data. Incognito skips the library. Windows paging, screen capture and crash dumps are outside the app’s control.",14.,c.dim));
@@ -1850,6 +2315,7 @@ impl App {
                         Dialog::Install(i)=>{self.catalog.start(i,None);self.dialog=Some(Dialog::Models);return;}
                         Dialog::Custom=>{let url=self.cm_url.trim().to_string();if !url.is_empty(){self.add_custom(Source::Url(url),0);}return;}
                         Dialog::Voice=>{self.catalog.start_speech();return;}
+                        Dialog::Freedom=>{self.begin_freedom(ctx);return;}
                         Dialog::About|Dialog::Models|Dialog::Settings|Dialog::Voices|Dialog::Help=>()
                     }
                     self.dialog=None;
@@ -1875,7 +2341,7 @@ impl App {
     }
 }
 
-const GUIDE: [(&str, &str); 9] = [
+const GUIDE: [(&str, &str); 11] = [
     (
         "CHAT",
         "Type a message and press **Enter**. **Shift + Enter** adds a line, **Esc** stops a reply, spoken or written, and **Ctrl + N** starts a new chat. The **Effort** slider trades speed for longer thinking and answers. **Retry** replaces the last reply. Past chats are in the sidebar, where you can search, rename or delete them.",
@@ -1889,8 +2355,16 @@ const GUIDE: [(&str, &str); 9] = [
         "By default the agent waits for you before it runs a command, writes a file, searches or opens a page. The card shows exactly what it wants to do. **Approve** allows that one action, **Deny** refuses it, and **Always this session** allows everything until you switch chats or close the app.\n\n**Settings** can turn on **Autonomous**, which never asks. Local models make mistakes and there is no undo, so keep important files backed up.",
     ),
     (
+        "FREEDOM MODE",
+        "**Freedom** in the sidebar, or **Ctrl + Shift + Space** from anywhere while the app is open, lets a model work in your real apps. It sees the screen and uses the mouse and keyboard, opens apps and sites, handles files and runs commands. It can also point at things on screen to show you how to do something.\n\nThe window becomes a small bar that stays on top. Type a task and press **Go**, or press **Voice** to talk. Add more while it works. Move the mouse or type to pause it. Press **Esc** twice, press **Stop** or say “stop” to stop it.\n\nIt asks before it runs a command, writes a file, sends, buys, deletes, installs or closes something you did not ask to close. It can misjudge what a button does, so save your work first and watch it. **Autonomous** in **Settings** turns the questions off.\n\nChoose what runs it. **Claude** and **ChatGPT** use the plans you are signed in to on this PC, count toward their limits, and receive pictures of your screen. **Local models** keep everything here but only manage simple tasks. It cannot control apps running as administrator or Windows permission screens.",
+    ),
+    (
+        "OTHER AI TOOLS",
+        "**Settings** can add Emancipated to Claude Code, ChatGPT and other tools that support MCP. They can then ask your local models, see your screen, use the mouse and keyboard, or hand over a whole Freedom task. Windows shows a Yes or No question before risky actions. Whatever such a tool sees goes to the company behind it.",
+    ),
+    (
         "INTERNET",
-        "Only Agent mode goes online. A search sends your query to DuckDuckGo and, if that finds nothing, to Wikipedia. Reading a page contacts that site. Commands the agent runs may also use the network. The model itself always runs on this PC.",
+        "Only Agent and Freedom modes go online. A search sends your query to DuckDuckGo and, if that finds nothing, to Wikipedia. Reading a page contacts that site. Commands the agent runs may also use the network. Chat models always run on this PC. Only Freedom can use Claude or ChatGPT, if you choose them.",
     ),
     (
         "CALLS AND VOICES",
@@ -2002,6 +2476,13 @@ fn step(
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.tick();
+        self.tick_freedom();
+        if SUMMONED.swap(false, Ordering::Relaxed) {
+            self.focus = true;
+            if self.free.is_none() && self.dialog.is_none() {
+                self.open_freedom();
+            }
+        }
         self.listen(ctx);
         self.catalog.poll(ctx);
         if self.dialog == Some(Dialog::Voice) && self.catalog.speech_ready() {
@@ -2017,6 +2498,10 @@ impl eframe::App for App {
             && let RawWindowHandle::Win32(h) = win.as_raw()
         {
             self.owner = h.hwnd.get();
+            WINDOW.get_or_init(|| {
+                desktop::start(Some(summon));
+                (ctx.clone(), self.owner)
+            });
             if self.caption_light != Some(self.data.light) {
                 style::caption(self.owner, self.pal());
                 self.caption_light = Some(self.data.light);
@@ -2035,6 +2520,9 @@ impl eframe::App for App {
         CentralPanel::default()
             .frame(Frame::new().fill(self.pal().page))
             .show(ctx, |ui| {
+                if self.free.is_some() {
+                    return self.freedom_bar(ui);
+                }
                 let r = ui.max_rect();
                 let width = if self.collapsed {
                     56.
@@ -2062,6 +2550,8 @@ impl eframe::App for App {
         if exclude {
             ctx.output_mut(|o| o.commands.clear());
         }
+        // Freedom must not see its own bar while it works.
+        let exclude = exclude || self.free.as_ref().is_some_and(|f| f.busy && !f.asking);
         if exclude != self.capture_excluded
             && let Ok(window) = frame.window_handle()
             && let RawWindowHandle::Win32(handle) = window.as_raw()
@@ -2102,7 +2592,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_inner_size([1170., 780.])
-            .with_min_inner_size([810., 600.])
+            .with_min_inner_size(SMALLEST)
             .with_icon(icon),
         persist_window: false,
         ..Default::default()

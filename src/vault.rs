@@ -29,6 +29,9 @@ pub struct Library {
     // Index into voice::VOICES.
     #[serde(default)]
     pub voice: usize,
+    // What runs Freedom mode: a place in freedom::CLOUD, or LOCAL plus a model.
+    #[serde(default)]
+    pub brain: usize,
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Chat {

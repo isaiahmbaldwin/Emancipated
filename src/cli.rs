@@ -35,6 +35,7 @@ fn parse_args() -> Args {
                 println!(
                     "emancipated-cli [--model <name>] [--yolo] [--prompt <text>]\n\
                      Local agent. --yolo runs tools without asking; default asks first.\n\
+                     emancipated-cli mcp [--auto]   MCP server for other AI tools\n\
                      In a session: /auto on|off, /model <name>, /models, /reset, /exit"
                 );
                 std::process::exit(0);
@@ -110,6 +111,11 @@ fn show(e: Event) {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        // For other AI tools: speaks MCP on standard input and output.
+        let auto = std::env::args().any(|a| a == "--auto");
+        return emancipated::mcp::serve(find_root(), auto);
+    }
     let args = parse_args();
     let root = find_root();
     let Some(mut model) = choose_model(&root, args.model.as_deref()) else {

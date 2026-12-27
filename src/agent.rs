@@ -181,7 +181,7 @@ fn resolve(cwd: &Path, p: &str) -> PathBuf {
 }
 // Actions that change the machine or reach the network ask first. A UNC path is
 // network access too: merely opening one sends credentials to that server.
-fn risky(tool: &str, args: &Value, cwd: &Path) -> bool {
+pub(crate) fn risky(tool: &str, args: &Value, cwd: &Path) -> bool {
     match tool {
         "run" | "write" | "web" | "search" => true,
         "read" | "list" | "cd" => resolve(cwd, arg(args, "path"))
@@ -191,7 +191,7 @@ fn risky(tool: &str, args: &Value, cwd: &Path) -> bool {
     }
 }
 // Everything the user needs to judge an action, in full.
-fn describe(tool: &str, args: &Value, cwd: &Path) -> String {
+pub(crate) fn describe(tool: &str, args: &Value, cwd: &Path) -> String {
     match tool {
         "run" => format!("{}> {}", cwd.display(), arg(args, "command")),
         "write" => format!(
@@ -411,7 +411,7 @@ fn topics(val: &Value, out: &mut String, n: &mut usize) {
     }
 }
 
-fn run_tool(name: &str, args: &Value, cwd: &mut PathBuf, stop: &AtomicBool) -> String {
+pub(crate) fn run_tool(name: &str, args: &Value, cwd: &mut PathBuf, stop: &AtomicBool) -> String {
     match name {
         "run" => {
             // cmd parses its own command line, so pass the text through unescaped.

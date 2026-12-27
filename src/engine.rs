@@ -96,6 +96,51 @@ pub struct Job {
     pub spec: Spec,
     pub stop: Arc<AtomicBool>,
     pub tools: Option<Tools>,
+    pub direct: Option<Direct>,
+}
+/// A Freedom request, answered on its own channel instead of the chat's.
+pub struct Direct {
+    pub system: String,
+    pub msgs: Vec<Msg>,
+    /// Pieces of the reply, then the whole of it or an error.
+    pub out: mpsc::Sender<Result<String, Result<String, String>>>,
+}
+/// Freedom's local brain, running on the app's worker so one model is loaded.
+pub fn direct(
+    tx: mpsc::Sender<Job>,
+    spec: impl Fn() -> Spec + Send + 'static,
+) -> crate::freedom::Local {
+    Box::new(move |system, msgs, stop, say| {
+        let (out, rx) = mpsc::channel();
+        let halt = Arc::new(AtomicBool::new(false));
+        let job = Job {
+            turns: Vec::new(),
+            call: false,
+            memory: String::new(),
+            spec: spec(),
+            stop: halt.clone(),
+            tools: None,
+            direct: Some(Direct {
+                system: system.into(),
+                msgs: msgs.clone(),
+                out,
+            }),
+        };
+        tx.send(job)
+            .map_err(|_| "Worker unavailable. Restart the app.")?;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(30)) {
+                Ok(Ok(piece)) => say(&piece),
+                Ok(Err(whole)) => return whole,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if stop.load(Ordering::Relaxed) || crate::desktop::panicked() {
+                        halt.store(true, Ordering::Relaxed);
+                    }
+                }
+                Err(_) => return Err("Inference stopped unexpectedly. Restart the app.".into()),
+            }
+        }
+    })
 }
 #[derive(Debug)]
 pub enum Event {
@@ -192,6 +237,17 @@ pub fn worker(
                 }
                 Err(_) => break,
             };
+            if let Some(mut d) = job.direct {
+                let whole = match &mut engine {
+                    Ok(e) => e.think(&job.spec, &d.system, &mut d.msgs, &job.stop, &mut |s| {
+                        let _ = d.out.send(Ok(s.into()));
+                    }),
+                    Err(e) => Err(e.clone()),
+                };
+                unsafe { engine_clear() };
+                let _ = d.out.send(Err(whole));
+                continue;
+            }
             if job.turns.is_empty() {
                 if let Ok(e) = &mut engine {
                     let _ = e.load(&job.spec.file);
@@ -316,6 +372,32 @@ impl Engine {
     pub fn unload(&mut self) {
         self.loaded = None;
         unsafe { engine_close() };
+    }
+    /// One quick Freedom reply, streamed to `say`.
+    pub fn think(
+        &mut self,
+        spec: &Spec,
+        system: &str,
+        msgs: &mut Vec<Msg>,
+        stop: &AtomicBool,
+        say: &mut dyn FnMut(&str),
+    ) -> Result<String, String> {
+        self.load(&spec.file)?;
+        let say = std::cell::RefCell::new(say);
+        let send = |e| {
+            if let Event::Text(t) = e {
+                (*say.borrow_mut())(&t);
+            }
+        };
+        let quick = Spec {
+            name: String::new(),
+            file: String::new(),
+            template: spec.template,
+            budget: [0; 3],
+        };
+        Ok(self
+            .generate(system, msgs, &quick, 0, stop, false, &send)?
+            .0)
     }
     // Answer from a system prompt and messages, streaming visible text to `send`.
     // Shortens `msgs` when they do not fit. In agent mode it stops after one tool call.
@@ -700,6 +782,7 @@ mod tests {
                     spec: MODELS[model].into(),
                     stop: Default::default(),
                     tools: None,
+                    direct: None,
                 };
                 answer(&mut engine, job, &|e| {
                     if let Event::Text(t) = e {

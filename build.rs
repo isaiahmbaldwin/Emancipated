@@ -11,6 +11,7 @@ fn main() {
         .include("native/include")
         .file("native/bridge.cpp")
         .file("native/voice.cpp")
+        .file("native/desktop.cpp")
         .compile("local_inference");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     // One orange tile, drawn at every size Windows asks for so none is rescaled.
