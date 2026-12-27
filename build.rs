@@ -36,10 +36,11 @@ fn main() {
             let ink = mark::MARK.iter().any(|&(l, t, r, b)| {
                 (12 + l * 4..12 + r * 4).contains(&x) && (12 + t * 4..12 + b * 4).contains(&y)
             });
+            // Orange tile with a dark mark, in the style of the ArtCraft app icons.
             let color = if ink {
-                [77, 245, 139, 255]
+                [12, 12, 15, 255]
             } else {
-                [18, 19, 22, 255]
+                [255, 122, 26, 255]
             };
             pixels.extend(color);
         }

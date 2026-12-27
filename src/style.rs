@@ -27,44 +27,52 @@ pub struct Palette {
     pub dim: Color32,
     pub grid: Color32,
     pub edge: Color32,
-    pub green: Color32,
+    pub accent: Color32,
     pub pick: Color32,
+    pub iris: Color32,
+    pub iris_pick: Color32,
     pub down: Color32,
     pub warn: Color32,
 }
 const fn rgb(n: u32) -> Color32 {
     Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
 }
+// ArtCraft-style near-black surfaces with a single vivid accent: orange for
+// normal use, purple (iris) swapped in for incognito by App::pal.
 pub fn palette(light: bool) -> Palette {
     if light {
         Palette {
-            page: rgb(0xf7f7f5),
+            page: rgb(0xf6f6f3),
             card: Color32::WHITE,
-            soft: rgb(0xf0f0ed),
-            fill: rgb(0xe2e2de),
-            ink: rgb(0x121316),
-            dim: rgb(0x585a60),
-            grid: rgb(0xe4e4e0),
-            edge: rgb(0xcbcbc6),
-            green: rgb(0x087a35),
-            pick: rgb(0x35e077),
+            soft: rgb(0xeeeeea),
+            fill: rgb(0xe1e1dc),
+            ink: rgb(0x141414),
+            dim: rgb(0x5c5c63),
+            grid: rgb(0xe4e4df),
+            edge: rgb(0xc9c9c3),
+            accent: rgb(0xe4610a),
+            pick: rgb(0xff8a3a),
+            iris: rgb(0x7c3aed),
+            iris_pick: rgb(0xb794f6),
             down: rgb(0xbf2018),
-            warn: rgb(0xc25a00),
+            warn: rgb(0x9a6a00),
         }
     } else {
         Palette {
-            page: rgb(0x121316),
-            card: rgb(0x17181c),
-            soft: rgb(0x1f2126),
-            fill: rgb(0x2c2e34),
-            ink: rgb(0xf2f1ee),
-            dim: rgb(0xa3a3a7),
-            grid: rgb(0x26282d),
-            edge: rgb(0x383a41),
-            green: rgb(0x4df58b),
-            pick: rgb(0x4df58b),
-            down: rgb(0xff8078),
-            warn: rgb(0xffb454),
+            page: rgb(0x0c0c0f),
+            card: rgb(0x151519),
+            soft: rgb(0x1d1d23),
+            fill: rgb(0x2a2a31),
+            ink: rgb(0xf3f2ef),
+            dim: rgb(0x9a9aa2),
+            grid: rgb(0x232329),
+            edge: rgb(0x3a3a43),
+            accent: rgb(0xff7a1a),
+            pick: rgb(0xff7a1a),
+            iris: rgb(0xb07cff),
+            iris_pick: rgb(0xb07cff),
+            down: rgb(0xff6b60),
+            warn: rgb(0xffc24d),
         }
     }
 }
@@ -109,8 +117,9 @@ pub fn setup(ctx: &Context) {
     f.families.insert(FontFamily::Name("title".into()), heading);
     ctx.set_fonts(f);
 }
-pub fn apply_theme(ctx: &Context, light: bool) {
-    let c = palette(light);
+pub fn apply_theme(ctx: &Context, light: bool, accent: Color32) {
+    let mut c = palette(light);
+    c.accent = accent;
     ctx.send_viewport_cmd(ViewportCommand::SetTheme(if light {
         SystemTheme::Light
     } else {
@@ -131,8 +140,8 @@ pub fn apply_theme(ctx: &Context, light: bool) {
     v.window_fill = c.card;
     v.extreme_bg_color = c.page;
     v.override_text_color = Some(c.ink);
-    v.selection.bg_fill = c.green.gamma_multiply(0.27);
-    v.selection.stroke = Stroke::new(1.0_f32, c.green);
+    v.selection.bg_fill = c.accent.gamma_multiply(0.27);
+    v.selection.stroke = Stroke::new(1.0_f32, c.accent);
     v.window_stroke = Stroke::new(1.0_f32, c.edge);
     let w = &mut v.widgets;
     for b in [
@@ -149,7 +158,7 @@ pub fn apply_theme(ctx: &Context, light: bool) {
         b.bg_stroke = Stroke::new(1.0_f32, c.edge);
         b.fg_stroke = Stroke::new(1.0_f32, c.ink);
     }
-    w.hovered.bg_stroke = Stroke::new(1.0_f32, c.green);
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, c.accent);
     w.hovered.weak_bg_fill = c.soft;
     s.spacing.button_padding = vec2(14., 9.);
     s.spacing.item_spacing = vec2(8., 8.);
@@ -186,13 +195,13 @@ pub fn control(ui: &Ui, id: &str, r: Rect, label: &str, c: Palette) -> Response 
     if hover {
         p.rect_filled(r, 0, c.soft);
     }
-    outline(p, r, if hover { c.green } else { c.edge });
+    outline(p, r, if hover { c.accent } else { c.edge });
     p.text(
         r.center(),
         Align2::CENTER_CENTER,
         label,
         mono(12.5),
-        if hover { c.green } else { c.ink },
+        if hover { c.accent } else { c.ink },
     );
     a
 }
@@ -224,7 +233,7 @@ pub fn message(ui: &mut Ui, s: &str, c: Palette) {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(
-                        Label::new(RichText::new(snippet).monospace().color(c.green))
+                        Label::new(RichText::new(snippet).monospace().color(c.accent))
                             .wrap()
                             .selectable(true),
                     );
@@ -259,7 +268,7 @@ pub fn message(ui: &mut Ui, s: &str, c: Palette) {
                             0.,
                             TextFormat {
                                 font_id,
-                                color: if mono { c.green } else { c.ink },
+                                color: if mono { c.accent } else { c.ink },
                                 ..Default::default()
                             },
                         );

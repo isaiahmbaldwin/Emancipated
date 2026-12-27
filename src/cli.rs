@@ -1,8 +1,9 @@
 //! Emancipated CLI: a local, offline-capable agent that drives this PC.
 //!
 //! It runs the same bundled models as the desktop app, in-process, and can run
-//! shell commands, read and write files, and fetch URLs. Tools run after you
-//! approve them unless you start it in auto mode (--yolo) or type `/auto on`.
+//! shell commands in a working directory it can change, read and write files,
+//! search the web, and fetch URLs. Tools run after you approve them unless you
+//! start it in auto mode (--yolo) or type `/auto on`.
 //! This is a power tool: in auto mode a small local model can run destructive
 //! commands with no confirmation. Use it on code and machines you own.
 use emancipated::catalog::MODELS;
@@ -12,23 +13,31 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
-const SYSTEM: &str =
-    "You are Emancipated, an autonomous coding and system agent running locally on \
-the user's own Windows PC. You help with programming, reviewing the user's code, and operating \
-their computer. You have real tools and should use them instead of guessing. Work in small steps.
+fn system_prompt(cwd: &Path) -> String {
+    format!(
+        "You are Emancipated, an autonomous coding and system agent running locally on the \
+user's own Windows PC. You help with programming, reviewing the user's code, searching the \
+web, and operating their computer. You have real tools and must use them to inspect, act and \
+verify instead of guessing or assuming. Work in small steps and keep going until the task is \
+done. The current working directory is {cwd}; relative paths resolve against it.
 
-To use a tool, reply with EXACTLY one tool call and nothing else, on its own:
-<tool_call>{\"name\":\"<tool>\",\"arguments\":{...}}</tool_call>
+To use a tool, reply with EXACTLY one tool call and nothing else:
+<tool_call>{{\"name\":\"<tool>\",\"arguments\":{{...}}}}</tool_call>
 Tools:
-- run: {\"command\":\"<shell>\"}   run a Windows shell command (cmd) and read its output
-- read: {\"path\":\"<file>\"}      read a text file
-- write: {\"path\":\"<file>\",\"content\":\"<text>\"}  create or overwrite a file
-- list: {\"path\":\"<dir>\"}       list a directory
-- web: {\"url\":\"<https url>\"}   fetch a web page or file over the internet
+- run: {{\"command\":\"<shell>\"}}    run a Windows cmd command in the working directory and read its output
+- read: {{\"path\":\"<file>\"}}       read a text file
+- write: {{\"path\":\"<file>\",\"content\":\"<text>\"}}  create or overwrite a file
+- list: {{\"path\":\"<dir>\"}}        list a directory (use \".\" for the working directory)
+- cd: {{\"path\":\"<dir>\"}}          change the working directory
+- search: {{\"query\":\"<text>\"}}    search the web and get result titles and links
+- web: {{\"url\":\"<https url>\"}}    fetch a web page or file over the internet
 
-After each tool call you will receive a <tool_response> with the result, then continue. \
-Use one tool per step and wait for its result. When the task is done, reply to the user \
-normally with no tool call. Keep answers concise.";
+Call one tool per step and wait for its <tool_response> before the next. Chain tools to finish \
+multi-step tasks (e.g. search, then web, then write). When the task is complete, reply to the \
+user in plain text with no tool call. Be concise.",
+        cwd = cwd.display()
+    )
+}
 
 struct Args {
     model: Option<String>,
@@ -181,20 +190,126 @@ fn ask(prompt: &str) -> String {
     line.trim().to_string()
 }
 
+fn resolve(cwd: &Path, p: &str) -> PathBuf {
+    let pb = Path::new(p);
+    if pb.is_absolute() {
+        pb.to_path_buf()
+    } else {
+        cwd.join(pb)
+    }
+}
+fn urlencode(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                o.push(b as char)
+            }
+            b' ' => o.push('+'),
+            _ => o.push_str(&format!("%{b:02X}")),
+        }
+    }
+    o
+}
+fn curl(args: &[&str]) -> Result<String, String> {
+    let out = Command::new(r"C:\Windows\System32\curl.exe")
+        .arg("-q")
+        .args(args)
+        .output()
+        .map_err(|e| format!("curl error: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(format!(
+            "request failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ))
+    }
+}
+// DuckDuckGo's official Instant Answer JSON API (no key, meant for programmatic
+// use). It returns an abstract plus related topics with links, which is enough
+// for the agent to answer or to pick a URL for the `web` tool.
+fn ddg_search(query: &str) -> String {
+    let url = format!(
+        "https://api.duckduckgo.com/?q={}&format=json&no_html=1&skip_disambig=1&t=emancipated",
+        urlencode(query)
+    );
+    let body = match curl(&[
+        "--silent",
+        "--show-error",
+        "--location",
+        "--max-time",
+        "30",
+        &url,
+    ]) {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    let v: serde_json::Value = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(e) => return format!("search parse error: {e}"),
+    };
+    let mut out = String::new();
+    for key in ["AbstractText", "Answer", "Definition"] {
+        if let Some(s) = v[key].as_str().filter(|s| !s.is_empty()) {
+            out.push_str(s);
+            out.push('\n');
+            let link = v["AbstractURL"].as_str().or(v["DefinitionURL"].as_str());
+            if let Some(u) = link.filter(|s| !s.is_empty()) {
+                out.push_str(&format!("  {u}\n"));
+            }
+            out.push('\n');
+            break;
+        }
+    }
+    // RelatedTopics / Results are arrays that may nest a "Topics" array.
+    fn walk(val: &serde_json::Value, out: &mut String, n: &mut usize) {
+        if *n >= 8 {
+            return;
+        }
+        if let Some(arr) = val.as_array() {
+            for it in arr {
+                walk(it, out, n);
+            }
+        } else if let Some(topics) = val.get("Topics") {
+            walk(topics, out, n);
+        } else if let Some(text) = val.get("Text").and_then(|t| t.as_str()) {
+            let link = val.get("FirstURL").and_then(|u| u.as_str()).unwrap_or("");
+            *n += 1;
+            out.push_str(&format!("{}. {text}\n   {link}\n", *n));
+        }
+    }
+    let mut n = 0;
+    walk(&v["Results"], &mut out, &mut n);
+    walk(&v["RelatedTopics"], &mut out, &mut n);
+    if out.trim().is_empty() {
+        "No instant results. Use the web tool with a specific https URL to read a page.".into()
+    } else {
+        cap(out, 4000)
+    }
+}
+
 // Returns the tool result, or None if the user declined.
-fn run_tool(name: &str, args: &serde_json::Value, auto: &mut bool) -> Option<String> {
+fn run_tool(
+    name: &str,
+    args: &serde_json::Value,
+    auto: &mut bool,
+    cwd: &mut PathBuf,
+) -> Option<String> {
     let arg = |k: &str| {
         args.get(k)
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string()
     };
-    let needs_ok = matches!(name, "run" | "write" | "web");
+    // Actions that change the machine or reach the network ask first.
+    let needs_ok = matches!(name, "run" | "write" | "web" | "search");
     if needs_ok && !*auto {
         let what = match name {
             "run" => format!("run command:  {}", arg("command")),
-            "write" => format!("write file:   {}", arg("path")),
+            "write" => format!("write file:   {}", resolve(cwd, &arg("path")).display()),
             "web" => format!("fetch url:    {}", arg("url")),
+            "search" => format!("web search:   {}", arg("query")),
             _ => name.into(),
         };
         println!("\n  ┌─ approve ─ {what}");
@@ -206,7 +321,10 @@ fn run_tool(name: &str, args: &serde_json::Value, auto: &mut bool) -> Option<Str
     }
     Some(match name {
         "run" => {
-            let out = Command::new("cmd").args(["/C", &arg("command")]).output();
+            let out = Command::new("cmd")
+                .args(["/C", &arg("command")])
+                .current_dir(&*cwd)
+                .output();
             match out {
                 Ok(o) => {
                     let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
@@ -219,12 +337,12 @@ fn run_tool(name: &str, args: &serde_json::Value, auto: &mut bool) -> Option<Str
                 Err(e) => format!("failed to start: {e}"),
             }
         }
-        "read" => match std::fs::read_to_string(arg("path")) {
+        "read" => match std::fs::read_to_string(resolve(cwd, &arg("path"))) {
             Ok(s) => cap(s, 6000),
             Err(e) => format!("read error: {e}"),
         },
         "write" => {
-            let path = PathBuf::from(arg("path"));
+            let path = resolve(cwd, &arg("path"));
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
@@ -233,45 +351,50 @@ fn run_tool(name: &str, args: &serde_json::Value, auto: &mut bool) -> Option<Str
                 Err(e) => format!("write error: {e}"),
             }
         }
-        "list" => match std::fs::read_dir(arg("path")) {
-            Ok(rd) => {
-                let mut names: Vec<String> = rd
-                    .flatten()
-                    .map(|e| {
-                        let dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                        format!(
-                            "{}{}",
-                            e.file_name().to_string_lossy(),
-                            if dir { "/" } else { "" }
-                        )
-                    })
-                    .collect();
-                names.sort();
-                cap(names.join("\n"), 6000)
-            }
-            Err(e) => format!("list error: {e}"),
-        },
-        "web" => {
-            let out = Command::new(r"C:\Windows\System32\curl.exe")
-                .args([
-                    "-q",
-                    "--fail",
-                    "--silent",
-                    "--show-error",
-                    "--location",
-                    "--max-time",
-                    "30",
-                    &arg("url"),
-                ])
-                .output();
-            match out {
-                Ok(o) if o.status.success() => {
-                    cap(String::from_utf8_lossy(&o.stdout).into_owned(), 8000)
+        "list" => {
+            let dir = arg("path");
+            let dir = if dir.is_empty() { ".".into() } else { dir };
+            match std::fs::read_dir(resolve(cwd, &dir)) {
+                Ok(rd) => {
+                    let mut names: Vec<String> = rd
+                        .flatten()
+                        .map(|e| {
+                            let d = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                            format!(
+                                "{}{}",
+                                e.file_name().to_string_lossy(),
+                                if d { "/" } else { "" }
+                            )
+                        })
+                        .collect();
+                    names.sort();
+                    cap(names.join("\n"), 6000)
                 }
-                Ok(o) => format!("fetch failed: {}", String::from_utf8_lossy(&o.stderr)),
-                Err(e) => format!("curl error: {e}"),
+                Err(e) => format!("list error: {e}"),
             }
         }
+        "cd" => {
+            let target = resolve(cwd, &arg("path"));
+            if target.is_dir() {
+                *cwd = std::fs::canonicalize(&target).unwrap_or(target);
+                format!("working directory is now {}", cwd.display())
+            } else {
+                format!("not a directory: {}", target.display())
+            }
+        }
+        "search" => ddg_search(&arg("query")),
+        "web" => match curl(&[
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--max-time",
+            "30",
+            &arg("url"),
+        ]) {
+            Ok(body) => cap(body, 8000),
+            Err(e) => e,
+        },
         other => format!("unknown tool: {other}"),
     })
 }
@@ -302,16 +425,19 @@ fn main() {
         }
     };
     let mut auto = args.auto;
+    let mut cwd = std::env::current_dir().unwrap_or_else(|_| root.clone());
     println!(
         "Emancipated CLI  ·  {name}  ·  {backend}  ·  {} mode\n\
-         Tools: run, read, write, list, web. {}\n\
+         Tools: run, read, write, list, cd, search, web. {}\n\
+         Working in: {}\n\
          Commands: /auto on|off  /model <name>  /models  /reset  /exit\n",
         if auto { "AUTO (no prompts)" } else { "confirm" },
         if auto {
             "Running without confirmation."
         } else {
             "You approve each action."
-        }
+        },
+        cwd.display()
     );
 
     let stop = AtomicBool::new(false);
@@ -378,7 +504,7 @@ fn main() {
         // Agent loop: let the model call tools until it answers in plain text.
         for _ in 0..16 {
             trim(&mut msgs);
-            let prompt = chatml(SYSTEM, &msgs);
+            let prompt = chatml(&system_prompt(&cwd), &msgs);
             let mut reply = String::new();
             print!("\x1b[90m");
             let _ = stdout().flush();
@@ -408,9 +534,14 @@ fn main() {
                         role: "assistant",
                         content: reply.clone(),
                     });
-                    match run_tool(tool, &call["arguments"], &mut auto) {
+                    match run_tool(tool, &call["arguments"], &mut auto, &mut cwd) {
                         Some(result) => {
-                            println!("\x1b[90m  └ {} chars\x1b[0m", result.len());
+                            let preview = result.lines().take(6).collect::<Vec<_>>().join("\n");
+                            println!(
+                                "\x1b[90m  └ {tool} → {} chars\x1b[0m\n\x1b[90m{}\x1b[0m",
+                                result.len(),
+                                cap(preview, 500)
+                            );
                             msgs.push(Msg {
                                 role: "user",
                                 content: format!("<tool_response>\n{result}\n</tool_response>"),
@@ -440,5 +571,32 @@ fn main() {
         if oneshot {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_tool_call_shapes() {
+        for text in [
+            r#"<tool_call>{"name":"run","arguments":{"command":"dir"}}</tool_call>"#,
+            "```json\n{\"name\":\"run\",\"arguments\":{\"command\":\"dir\"}}\n```",
+            "sure: {\"name\":\"run\",\"arguments\":{\"command\":\"dir\"}}",
+        ] {
+            let v = parse_tool(text).expect("should parse");
+            assert_eq!(v["name"], "run");
+            assert_eq!(v["arguments"]["command"], "dir");
+        }
+        // Plain prose and objects without both fields are not tool calls.
+        assert!(parse_tool("the answer is 42").is_none());
+        assert!(parse_tool(r#"{"name":"run"}"#).is_none());
+    }
+
+    #[test]
+    fn encodes_query() {
+        assert_eq!(urlencode("a b&c"), "a+b%26c");
+        assert_eq!(urlencode("rust lang"), "rust+lang");
     }
 }

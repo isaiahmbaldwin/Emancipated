@@ -64,7 +64,7 @@ impl App {
         let folder = root.join("models");
         let (tx, rx) = engine::worker(root, ctx.clone());
         let mut app = Self::with_channels(dir, tx, rx);
-        apply_theme(ctx, app.data.light);
+        apply_theme(ctx, app.data.light, app.pal().accent);
         app.catalog.folder = folder;
         app.catalog.refresh();
         if !app.model_ready(app.model) {
@@ -116,6 +116,15 @@ impl App {
             cm_url: String::new(),
             cm_template: 0,
         }
+    }
+    // Palette for the active mode: orange normally, purple (iris) in incognito.
+    fn pal(&self) -> Palette {
+        let mut c = palette(self.data.light);
+        if self.private.is_some() {
+            c.accent = c.iris;
+            c.pick = c.iris_pick;
+        }
+        c
     }
     fn model_count(&self) -> usize {
         MODELS.len() + self.data.custom.len()
@@ -270,6 +279,8 @@ impl App {
                 self.model = u;
             }
         }
+        // Retheme egui-native widgets to the mode accent (orange / purple).
+        apply_theme(ctx, self.data.light, self.pal().accent);
     }
     fn submit(&mut self, ctx: &Context, retry: bool) {
         if self.busy {
@@ -371,7 +382,7 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut Ui, r: Rect) {
-        let c = palette(self.data.light);
+        let c = self.pal();
         let p = ui.painter().clone();
         let ctx = ui.ctx().clone();
         let (x, y, w) = (r.left(), r.top(), r.width());
@@ -379,7 +390,7 @@ impl App {
         let edge = Stroke::new(1.0_f32, c.edge);
         let grid = Stroke::new(1.0_f32, c.grid);
         p.vline(r.right(), r.y_range(), edge);
-        logo(&p, pos2(x + 28., y + 30.), 20., c.green);
+        logo(&p, pos2(x + 28., y + 30.), 20., c.accent);
         let word = p.text(
             pos2(x + 50., y + 30.),
             Align2::LEFT_CENTER,
@@ -391,13 +402,13 @@ impl App {
             p.rect_filled(
                 rect(word.right() + 2., word.center().y + 7., 10., 2.),
                 0,
-                c.green,
+                c.accent,
             );
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(275));
         let close = rect(r.right() - 46., y + 10., 38., 40.);
         let hit = mouse(ui, "hide", close).on_hover_text("Hide sidebar");
-        let pen = Stroke::new(1.4_f32, if hit.hovered() { c.green } else { c.dim });
+        let pen = Stroke::new(1.4_f32, if hit.hovered() { c.accent } else { c.dim });
         for dy in [-1., 1.] {
             p.line_segment(
                 [
@@ -451,7 +462,7 @@ impl App {
             } else if disabled {
                 c.dim
             } else if hit.hovered() {
-                c.green
+                c.accent
             } else {
                 c.ink
             };
@@ -484,8 +495,8 @@ impl App {
         let bottom = r.bottom() - 94.;
         p.hline(r.x_range(), bottom, edge);
         let dot = pos2(x + 22., bottom + 25.);
-        glow(&p, dot, 15., c.green);
-        p.circle_filled(dot, 3.5, c.green);
+        glow(&p, dot, 15., c.accent);
+        p.circle_filled(dot, 3.5, c.accent);
         p.text(
             dot + vec2(14., 0.),
             Align2::LEFT_CENTER,
@@ -517,21 +528,21 @@ impl App {
                 Align2::CENTER_CENTER,
                 label,
                 mono(12.),
-                if resp.hovered() { c.green } else { c.dim },
+                if resp.hovered() { c.accent } else { c.dim },
             );
             if resp.clicked() {
                 if i == 0 {
                     self.dialog = Some(Dialog::About);
                 } else {
                     self.data.light = !self.data.light;
-                    apply_theme(&ctx, self.data.light);
+                    apply_theme(&ctx, self.data.light, self.pal().accent);
                     self.save();
                 }
             }
         }
         let label = pos2(x + 18., y + 218.);
         if private {
-            p.text(label, Align2::LEFT_CENTER, "INCOGNITO", mono(12.), c.warn);
+            p.text(label, Align2::LEFT_CENTER, "INCOGNITO", mono(12.), c.accent);
             let mut pane = box_ui(
                 ui,
                 "temporary",
@@ -572,7 +583,7 @@ impl App {
             &p,
             search,
             if response.has_focus() {
-                c.green
+                c.accent
             } else {
                 c.edge
             },
@@ -643,13 +654,13 @@ impl App {
     }
     // Collapsed menu: the logo stays pinned top-left and reopens the sidebar.
     fn rail(&mut self, ui: &mut Ui, r: Rect) {
-        let c = palette(self.data.light);
+        let c = self.pal();
         let p = ui.painter().clone();
         p.vline(r.right(), r.y_range(), Stroke::new(1.0_f32, c.edge));
         let mark = pos2(r.center().x, r.top() + 30.);
         let open =
             mouse(ui, "expand", rect(r.left(), r.top(), r.width(), 60.)).on_hover_text("Show menu");
-        logo(&p, mark, 20., if open.hovered() { c.green } else { c.ink });
+        logo(&p, mark, 20., if open.hovered() { c.accent } else { c.ink });
         if open.clicked() {
             self.collapsed = false;
         }
@@ -668,7 +679,7 @@ impl App {
     }
 
     fn bar(&mut self, ui: &mut Ui, r: Rect) {
-        let c = palette(self.data.light);
+        let c = self.pal();
         let mut x = r.left();
         let y = r.top();
         // Model selector grows to fit the name so long titles never clip.
@@ -685,7 +696,7 @@ impl App {
         let v = model.right_center() - vec2(15., 0.);
         ui.painter().add(Shape::line(
             vec![v - vec2(4., 2.), v + vec2(0., 2.), v + vec2(4., -2.)],
-            Stroke::new(1.4_f32, c.green),
+            Stroke::new(1.4_f32, c.accent),
         ));
         x = model.right() + 8.;
         if self.active.is_some() && !self.busy {
@@ -711,7 +722,7 @@ impl App {
             c,
         );
         if private {
-            outline(ui.painter(), toggle, c.warn);
+            outline(ui.painter(), toggle, c.accent);
         }
         let tip = if self.busy {
             "Stop generating first"
@@ -728,7 +739,7 @@ impl App {
     }
 
     fn composer(&mut self, ui: &mut Ui, r: Rect, accent: Color32) {
-        let c = palette(self.data.light);
+        let c = self.pal();
         let ctx = ui.ctx().clone();
         let p = ui.painter().clone();
         let id = Id::new("draft");
@@ -872,7 +883,7 @@ impl App {
         }
     }
     fn transcript(&mut self, ui: &mut Ui, r: Rect, accent: Color32) {
-        let c = palette(self.data.light);
+        let c = self.pal();
         let mut pane = box_ui(ui, "conversation", r);
         let mut retry = false;
         let chat = self.chat().unwrap();
@@ -973,7 +984,7 @@ impl App {
     }
 
     fn center(&mut self, ui: &mut Ui, r: Rect) {
-        let c = palette(self.data.light);
+        let c = self.pal();
         let p = ui.painter().clone();
         let w = (r.width() - 64.).min(860.);
         let x = r.center().x;
@@ -981,7 +992,7 @@ impl App {
         let top = r.top() + if r.height() < 700. { 24. } else { 40. };
         self.bar(ui, rect(left, top, w, 38.));
         let private = self.private.is_some();
-        let accent = if private { c.warn } else { c.green };
+        let accent = c.accent;
         let home = self.chat().is_none_or(|a| a.turns.is_empty());
         let h = if self.input.len() > 100 || self.input.lines().count() > 2 {
             172.
@@ -1143,7 +1154,7 @@ impl App {
                 Align2::LEFT_CENTER,
                 &name,
                 title(15.),
-                if active { c.green } else { c.ink },
+                if active { c.accent } else { c.ink },
             );
             p.text(
                 pt + vec2(0., 10.),
@@ -1174,7 +1185,7 @@ impl App {
                 label,
                 mono(12.),
                 if active || resp.hovered() || (!ready && bundled) {
-                    c.green
+                    c.accent
                 } else {
                     c.dim
                 },
@@ -1199,14 +1210,14 @@ impl App {
                 Align2::LEFT_CENTER,
                 "Add a model  (GGUF file or URL)",
                 FontId::proportional(13.5),
-                if resp.hovered() { c.green } else { c.ink },
+                if resp.hovered() { c.accent } else { c.ink },
             );
             p.text(
                 r.right_center() - vec2(12., 0.),
                 Align2::RIGHT_CENTER,
                 "ADD +",
                 mono(12.),
-                c.green,
+                c.accent,
             );
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
                 && !self.busy
@@ -1234,11 +1245,11 @@ impl App {
             ));
         }
         if !private && !self.catalog.note.is_empty() {
-            ui.label(text(&self.catalog.note, 13., c.green));
+            ui.label(text(&self.catalog.note, 13., c.accent));
         }
     }
     fn modal(&mut self, ctx: &Context, d: Dialog) {
-        let c = palette(self.data.light);
+        let c = self.pal();
         let popup=Modal::new(Id::new("dialog")).frame(Frame::new().fill(c.card).stroke(Stroke::new(1.0_f32,c.ink)).inner_margin(22)).show(ctx,|ui|{
             ui.set_width(475.);
             let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::About=>("On this device","DONE"),Dialog::Models=>("Local models","DONE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD")};
@@ -1281,9 +1292,9 @@ impl App {
                 Dialog::Rename=>{ui.add(TextEdit::singleline(&mut self.edit).desired_width(f32::INFINITY).char_limit(90));}
                 Dialog::Delete=>{ui.label("This removes the conversation from your encrypted library. This action cannot be undone.");}
                 Dialog::About=>{
-                    ui.label(text("LOCAL INFERENCE",12.,c.green).font(mono(12.)));
+                    ui.label(text("LOCAL INFERENCE",12.,c.accent).font(mono(12.)));
                     ui.label("Models run in this process with no server, remote inference, telemetry or tool execution. Only an explicit model download uses the network.");
-                    ui.label(text("PRIVACY",12.,c.green).font(mono(12.)));
+                    ui.label(text("PRIVACY",12.,c.accent).font(mono(12.)));
                     ui.label("Regular chats and memory are encrypted for your Windows account in %LOCALAPPDATA%\\Emancipated.");
                     ui.label(text("Other programs running as you may access saved data. Incognito skips the library. Windows paging, screen capture and crash dumps are outside the app’s control.",14.,c.dim));
                     ui.label(text("8,192 tokens per request. Older exchanges are omitted when necessary. The model unloads after 3 minutes idle.",14.,c.dim));
@@ -1339,7 +1350,7 @@ impl eframe::App for App {
         {
             self.owner = h.hwnd.get();
             if self.caption_light != Some(self.data.light) {
-                style::caption(self.owner, palette(self.data.light));
+                style::caption(self.owner, self.pal());
                 self.caption_light = Some(self.data.light);
             }
         }
@@ -1354,7 +1365,7 @@ impl eframe::App for App {
             self.switch(ctx, private, None);
         }
         CentralPanel::default()
-            .frame(Frame::new().fill(palette(self.data.light).page))
+            .frame(Frame::new().fill(self.pal().page))
             .show(ctx, |ui| {
                 let r = ui.max_rect();
                 let width = if self.collapsed {
