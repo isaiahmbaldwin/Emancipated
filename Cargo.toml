@@ -3,6 +3,18 @@ name = "emancipated"
 version = "1.1.0"
 edition = "2024"
 
+[lib]
+name = "emancipated"
+path = "src/lib.rs"
+
+[[bin]]
+name = "emancipated"
+path = "src/main.rs"
+
+[[bin]]
+name = "emancipated-cli"
+path = "src/cli.rs"
+
 [dependencies]
 eframe = { version = "0.33.3", default-features = false, features = ["default_fonts","glow"] }
 serde = { version = "1", features = ["derive"] }

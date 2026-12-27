@@ -264,7 +264,14 @@ impl Catalog {
                 m.family
             )),
         };
-        self.spawn(m.name.into(), m.file.into(), m.bytes, Some(digest), source, None);
+        self.spawn(
+            m.name.into(),
+            m.file.into(),
+            m.bytes,
+            Some(digest),
+            source,
+            None,
+        );
     }
     // Add a user-chosen GGUF from a URL or local file. No digest to verify against.
     pub fn start_custom(&mut self, model: CustomModel, source: Source) {

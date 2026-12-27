@@ -35,6 +35,20 @@ Open **Models** in the sidebar or click the current model above the chat. Eight 
 
 Installed models work without internet access. Incognito only shows installed choices. Normal and incognito sessions use the same model weights and separate message histories. The light and dark palettes, Archivo display text, Inter body text and Cascadia Mono controls follow Passivity’s Ask AI page.
 
+## Command-line agent
+
+The build also produces `emancipated-cli.exe` next to the app in `%LOCALAPPDATA%\Programs\Emancipated`. It is a local agent, in the spirit of Claude Code, that runs the same bundled models in-process and can operate this PC. Run it from a terminal in the folder you want to work in:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Emancipated\emancipated-cli.exe"
+```
+
+It loads an installed uncensored model by default (Qwen3 8B Uncensored, then the uncensored coder, then Foundation-Sec), or pass `--model <name>`. Tools available to the model: `run` (Windows shell command), `read`, `write`, `list` (files) and `web` (fetch a URL over HTTPS — this is the agent's internet access). The model calls one tool at a time and reads the result before continuing.
+
+By default the agent asks before each command, file write or web fetch: answer `y`, `n`, or `a` (always, for this session). Start it with `--yolo` to run every tool without asking, or toggle in-session with `/auto on` and `/auto off`. Other commands: `/model <name>`, `/models`, `/reset`, `/exit`. A one-shot run is `--prompt "…"`.
+
+The models are abliterated and the CLI adds no content filter, so it will attempt whatever you ask. In auto mode a small local model can run destructive commands (deletes, overwrites, bad `git reset`) with no confirmation, and it answers from a quantized 8B model that is often wrong — use it on code and machines you own, keep confirm mode on for anything you cannot undo, and review what it does. Context is 8,192 tokens; older turns in a session are dropped to fit.
+
 ## Privacy and limits
 
 - Normal chats, titles, preferences and optional memory are serialized locally. [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) protects the library for the current Windows account. Files live under `%LOCALAPPDATA%\Emancipated`. The temporary file is encrypted before it is written. The app saves on submission and completion. Unexpected termination during streaming may lose a partial answer.

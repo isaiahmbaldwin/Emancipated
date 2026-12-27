@@ -1,12 +1,9 @@
 #![windows_subsystem = "windows"]
-mod catalog;
-mod engine;
-mod mark;
-use catalog::{Catalog, CustomModel, MODELS, Source, Template};
-mod style;
-mod vault;
 use eframe::egui::{self, *};
-use engine::{Event as Reply, Job, Spec, Turn};
+use emancipated::catalog::{self, Catalog, CustomModel, MODELS, Source, Template};
+use emancipated::engine::{self, Event as Reply, Job, Spec, Turn};
+use emancipated::style::{self, *};
+use emancipated::vault::{Chat, Library, Vault};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     path::PathBuf,
@@ -16,8 +13,6 @@ use std::{
         mpsc,
     },
 };
-use style::*;
-use vault::{Chat, Library, Vault};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
@@ -73,7 +68,9 @@ impl App {
         app.catalog.folder = folder;
         app.catalog.refresh();
         if !app.model_ready(app.model) {
-            app.model = (0..app.model_count()).find(|&i| app.model_ready(i)).unwrap_or(1);
+            app.model = (0..app.model_count())
+                .find(|&i| app.model_ready(i))
+                .unwrap_or(1);
         }
         app
     }
@@ -124,7 +121,8 @@ impl App {
         MODELS.len() + self.data.custom.len()
     }
     fn custom(&self, i: usize) -> Option<&CustomModel> {
-        i.checked_sub(MODELS.len()).and_then(|k| self.data.custom.get(k))
+        i.checked_sub(MODELS.len())
+            .and_then(|k| self.data.custom.get(k))
     }
     fn model_name(&self, i: usize) -> String {
         self.custom(i)
@@ -649,8 +647,8 @@ impl App {
         let p = ui.painter().clone();
         p.vline(r.right(), r.y_range(), Stroke::new(1.0_f32, c.edge));
         let mark = pos2(r.center().x, r.top() + 30.);
-        let open = mouse(ui, "expand", rect(r.left(), r.top(), r.width(), 60.))
-            .on_hover_text("Show menu");
+        let open =
+            mouse(ui, "expand", rect(r.left(), r.top(), r.width(), 60.)).on_hover_text("Show menu");
         logo(&p, mark, 20., if open.hovered() { c.green } else { c.ink });
         if open.clicked() {
             self.collapsed = false;

@@ -157,6 +157,90 @@ pub fn worker(
     });
     (tx, events)
 }
+
+// Synchronous inference for the CLI: no egui, no worker thread. Builds its own
+// prompts and streams raw completions. One Engine owns the loaded model.
+pub struct Engine {
+    root: PathBuf,
+    gpu: bool,
+    loaded: Option<String>,
+}
+impl Engine {
+    pub fn new(root: PathBuf) -> Result<Self, String> {
+        restrict_dlls();
+        let gpu = init(&root)?;
+        Ok(Self {
+            root,
+            gpu,
+            loaded: None,
+        })
+    }
+    pub fn gpu(&self) -> bool {
+        self.gpu
+    }
+    // Load a model file (relative to models/). Returns the backend in use.
+    pub fn load(&mut self, file: &str) -> Result<&'static str, String> {
+        if self.loaded.as_deref() == Some(file) {
+            return Ok("ready");
+        }
+        self.loaded = None;
+        let backend = open(&self.root, file, self.gpu)?;
+        self.loaded = Some(file.to_string());
+        Ok(backend)
+    }
+    // Complete from a full prompt, clearing prior context first. Streams decoded
+    // text to the sink and stops on end-of-text, the stop flag, or max_new tokens.
+    pub fn complete(
+        &mut self,
+        prompt: &str,
+        max_new: usize,
+        stop: &AtomicBool,
+        mut sink: impl FnMut(&str),
+    ) -> Result<(), String> {
+        unsafe { engine_clear() };
+        let mut tokens = encode(prompt, true).ok_or("Prompt too long or invalid.")?;
+        if tokens.len() + 8 >= WINDOW {
+            return Err("context".into());
+        }
+        for batch in tokens.chunks_mut(256) {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            decode(batch)?;
+        }
+        let mut used = tokens.len();
+        let mut produced = 0;
+        let mut pending = Zeroizing::new(Vec::<u8>::new());
+        while used < WINDOW - 4 && produced < max_new {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let mut piece = [0u8; 1024];
+            let mut id = 0;
+            let n = unsafe { engine_next(piece.as_mut_ptr(), piece.len() as i32, &mut id) };
+            if n == -1 {
+                break;
+            }
+            if n < 0 {
+                return Err("Local inference failed.".into());
+            }
+            decode(std::slice::from_mut(&mut id))?;
+            used += 1;
+            produced += 1;
+            pending.extend_from_slice(&piece[..n as usize]);
+            if let Ok(part) = std::str::from_utf8(&pending) {
+                sink(part);
+                pending.clear();
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for Engine {
+    fn drop(&mut self) {
+        unsafe { engine_close() };
+    }
+}
 fn escape(s: &str) -> String {
     s.replace("<|", "<\u{200b}|")
         .replace("<think>", "<\u{200b}think>")
@@ -365,9 +449,13 @@ mod tests {
         let p = prompt(std::slice::from_ref(&t), "", ChatmlThink, 0);
         assert_eq!(p.matches("<|im_start|>system").count(), 1);
         assert!(p.ends_with("</think>\n\n"));
-        assert!(prompt(std::slice::from_ref(&t), "custom", ChatmlThink, 1536).ends_with("<think>\n"));
+        assert!(
+            prompt(std::slice::from_ref(&t), "custom", ChatmlThink, 1536).ends_with("<think>\n")
+        );
         assert!(prompt(std::slice::from_ref(&t), "", Phi, 0).ends_with("<|end|><|assistant|>"));
-        assert!(prompt(std::slice::from_ref(&t), "", Chatml, 0).ends_with("<|im_start|>assistant\n"));
+        assert!(
+            prompt(std::slice::from_ref(&t), "", Chatml, 0).ends_with("<|im_start|>assistant\n")
+        );
         let p = prompt(std::slice::from_ref(&t), "", LlamaThink, 512);
         assert!(p.starts_with("<|begin_of_text|>system\n"));
         assert!(p.ends_with("<|end_of_text|>\n<|begin_of_text|>assistant\n<think>\n"));

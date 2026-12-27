@@ -40,6 +40,7 @@ foreach ($asset in $assets) {
 }
 Copy-Item -LiteralPath 'fonts/inter-OFL.txt','fonts/archivo-OFL.txt' -Destination $dest -Force
 Copy-Item -LiteralPath 'target\release\emancipated.exe' -Destination $exe -Force
+Copy-Item -LiteralPath 'target\release\emancipated-cli.exe' -Destination (Join-Path $dest 'emancipated-cli.exe') -Force
 $shell=New-Object -ComObject WScript.Shell
 foreach ($folder in 'DesktopDirectory','Programs') {
     $path=Join-Path ([Environment]::GetFolderPath($folder)) 'Emancipated.lnk'
