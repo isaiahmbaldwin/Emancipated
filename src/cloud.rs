@@ -244,4 +244,55 @@ mod tests {
         println!("{:?} {r}", begun.elapsed());
         assert!(r.to_lowercase().contains("violet"));
     }
+    #[test]
+    #[ignore = "Has a plan's model use a tool, and names two short chats"]
+    fn works_and_names_through_a_plan() {
+        use crate::{agent, engine};
+        let which: usize = std::env::var("FREEDOM_BRAIN").unwrap().parse().unwrap();
+        let dir = std::env::temp_dir().join(format!("emancipated-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("note.txt"), "The code word is MARIGOLD.").unwrap();
+        let (mut plan, stop) = (Plan::default(), AtomicBool::new(false));
+        let mut s = agent::Session {
+            cwd: dir.clone(),
+            auto: false,
+            memory: String::new(),
+        };
+        let ask = "Read note.txt, then write only its code word to out.txt.";
+        let mut asked = 0;
+        agent::run(
+            &mut |system, msgs, send| plan.generate(which, 0, system, msgs, "", &stop, send),
+            &mut s,
+            &mut vec![Msg::new(Role::User, ask)],
+            &stop,
+            &mut |step| {
+                asked += 1;
+                println!("ask {} {}", step.tool, step.detail);
+                agent::Approval::Yes
+            },
+            &|_| {},
+        )
+        .unwrap();
+        assert!(asked > 0, "it must ask before writing");
+        let out = std::fs::read_to_string(dir.join("out.txt")).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(out.contains("MARIGOLD"));
+        let root = env!("CARGO_MANIFEST_DIR").into();
+        let (tx, _events) = engine::worker(root, Default::default());
+        for model in [PLAN + which, 7] {
+            let turn = Turn {
+                user: "can you help me plan a birthday party for my sister who loves space".into(),
+                answer: "Sure! Try a planet cake, star lights and a rocket game.".into(),
+                model,
+                ..Default::default()
+            };
+            let spec = || crate::catalog::MODELS[7].into();
+            let name = engine::name_chat(tx.clone(), &turn, spec, || {});
+            let name = name
+                .recv_timeout(std::time::Duration::from_secs(40))
+                .unwrap();
+            println!("named {name}");
+            assert!((1..=6).contains(&name.split_whitespace().count()));
+        }
+    }
 }

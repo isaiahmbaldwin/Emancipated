@@ -23,7 +23,7 @@ If setup is interrupted, run it again and it continues. It installs for your Win
 
 ## Where models come from
 
-- **On this PC.** Each model is a GGUF file in the `models` folder of the install. Open **Models** in the app to install one, install all, add any other GGUF from a file or link, or right-click one to remove it.
+- **On this PC.** Each model is a GGUF file in the `models` folder of the install. Open **Settings**, then **Manage models** to install one, install all, add any other GGUF from a file or link, or right-click one to remove it.
 - **Claude and ChatGPT.** They appear in the same menu if [Claude Code](https://claude.com/claude-code) or the ChatGPT app is installed and signed in on this PC. Emancipated starts that official program, which uses your own plan and limits. It never reads your sign-in. This is for personal use of your own plan. Each company's terms apply.
 - **They are kept apart.** Local models run inside the app and contact nobody. A Claude or ChatGPT model gets only what you send to it, its own earlier answers in that chat, and tool results in Agent mode. It never gets your Memory note, Incognito chats, exchanges with local models, or what Freedom learned with a local model.
 
@@ -79,7 +79,7 @@ The cloud choices start the official Claude Code or Codex program already instal
 
 ## Calls
 
-The phone under the message box starts a phone-style conversation with any model. A dot fills the page and moves with whoever is talking. Replies are short and conversational, and start playing as soon as the first sentence is ready. Hanging up leaves the whole call in the chat.
+The phone at the top starts a phone-style conversation with any model. A dot fills the page and moves with whoever is talking. Replies are short and conversational, and start playing as soon as the first sentence is ready. Hanging up leaves the whole call in the chat.
 
 - **Hands-free** keeps the microphone open during the call. It answers as soon as you finish a sentence and waits longer if you seem to be mid-thought. Talk over it, click the dot or press Esc to interrupt. A quick "yeah" or "okay" does not interrupt.
 - **Push to talk** records only while you hold F2 or the button.
@@ -93,7 +93,7 @@ The three Uncensored models are community abliterated builds published by huihui
 
 ## Model manager
 
-Open **Models** in the sidebar or click the current model in the message box. The full setup includes eight models. Two more, Qwen2.5 1.5B and Qwen2.5 7B, can be installed there. Catalog models are fixed releases checked by SHA-256. **Add a model** takes any GGUF file or link and cannot check it, so add only files you trust.
+Open **Settings**, then **Manage models**, or click the current model in the message box. The full setup includes eight models. Two more, Qwen2.5 1.5B and Qwen2.5 7B, can be installed there. Catalog models are fixed releases checked by SHA-256. **Add a model** takes any GGUF file or link and cannot check it, so add only files you trust.
 
 1. Choose **Install +** on an available model in a regular session.
 2. Choose **Local file** to select the matching GGUF on disk, or **Download** to request that release from the Ollama registry. The download uses Windows curl over HTTPS and shares your IP address and the requested file identifier with the registry and its distribution hosts. Chat content is never supplied to curl.

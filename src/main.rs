@@ -31,7 +31,6 @@ enum Dialog {
     Memory,
     Delete,
     Rename,
-    About,
     Models,
     Install(usize),
     Remove(usize),
@@ -1395,20 +1394,13 @@ impl App {
         if hit.clicked() {
             self.collapsed = true;
         }
-        let count = self.catalog.ready.iter().filter(|x| **x).count();
-        for (i, (name, suffix)) in [
-            (
-                if private {
-                    "NEW PRIVATE CHAT"
-                } else {
-                    "NEW CHAT"
-                },
-                "+".into(),
-            ),
-            ("MODELS", format!("{count:02}")),
-            ("MEMORY", String::new()),
-            ("SETTINGS", String::new()),
-            ("FREEDOM", String::new()),
+        for (i, name) in [
+            if private {
+                "NEW PRIVATE CHAT"
+            } else {
+                "NEW CHAT"
+            },
+            "FREEDOM",
         ]
         .into_iter()
         .enumerate()
@@ -1416,7 +1408,7 @@ impl App {
             let row = rect(x, y + 60. + i as f32 * 43., w, 43.);
             let hit = mouse(ui, ("nav", i), row);
             let active = i == 0 && self.active.is_none();
-            let disabled = (i == 2 || i == 4) && private;
+            let disabled = i == 1 && private;
             p.hline(row.x_range(), row.top(), grid);
             if active {
                 p.rect_filled(row, 0, c.pick);
@@ -1439,30 +1431,24 @@ impl App {
                 mono(14.),
                 fg,
             );
-            p.text(
-                row.right_center() - vec2(19., 0.),
-                Align2::RIGHT_CENTER,
-                suffix,
-                mono(if i == 0 { 18. } else { 12. }),
-                if active { fg } else { c.dim },
-            );
+            if i == 0 {
+                p.text(
+                    row.right_center() - vec2(19., 0.),
+                    Align2::RIGHT_CENTER,
+                    "+",
+                    mono(18.),
+                    if active { fg } else { c.dim },
+                );
+            }
             if hit.clicked() && !disabled {
-                match i {
-                    0 => self.switch(&ctx, private, None),
-                    1 => {
-                        self.find_clouds();
-                        self.dialog = Some(Dialog::Models);
-                    }
-                    3 => self.dialog = Some(Dialog::Settings),
-                    4 => self.open_freedom(),
-                    _ => {
-                        self.edit = self.data.memory.clone();
-                        self.dialog = Some(Dialog::Memory);
-                    }
+                if i == 0 {
+                    self.switch(&ctx, private, None);
+                } else {
+                    self.open_freedom();
                 }
             }
         }
-        p.hline(r.x_range(), y + 275., edge);
+        p.hline(r.x_range(), y + 146., edge);
         let bottom = r.bottom() - 94.;
         p.hline(r.x_range(), bottom, edge);
         let dot = pos2(x + 22., bottom + 25.);
@@ -1489,42 +1475,46 @@ impl App {
         for i in 1..3 {
             p.vline(x + i as f32 * w / 3., (r.bottom() - 44.)..=r.bottom(), grid);
         }
-        for (i, label) in [
-            "ABOUT",
-            "HELP",
-            if self.data.light { "DARK" } else { "LIGHT" },
+        let light = self.data.light;
+        for (i, tip) in [
+            "Settings",
+            "Help",
+            if light { "Dark colors" } else { "Light colors" },
         ]
         .into_iter()
         .enumerate()
         {
             let b = rect(x + i as f32 * w / 3., r.bottom() - 44., w / 3., 44.);
-            let resp = mouse(ui, ("base", i), b);
-            p.text(
-                b.center(),
-                Align2::CENTER_CENTER,
-                label,
-                mono(12.),
-                if resp.hovered() { c.accent } else { c.dim },
-            );
+            let resp = mouse(ui, ("base", i), b).on_hover_text(tip);
+            let color = if resp.hovered() { c.accent } else { c.dim };
+            match i {
+                0 => gear(&p, b.center(), color),
+                1 => {
+                    p.circle_stroke(b.center(), 8., Stroke::new(1.4_f32, color));
+                    p.text(b.center(), Align2::CENTER_CENTER, "?", mono(12.), color);
+                }
+                _ if light => moon(&p, b.center(), color),
+                _ => sun(&p, b.center(), color),
+            }
             if resp.clicked() {
-                if i == 0 {
-                    self.dialog = Some(Dialog::About);
-                } else if i == 1 {
-                    self.dialog = Some(Dialog::Help);
-                } else {
-                    self.data.light = !self.data.light;
-                    apply_theme(&ctx, self.data.light, self.pal().accent);
-                    self.save();
+                match i {
+                    0 => self.dialog = Some(Dialog::Settings),
+                    1 => self.dialog = Some(Dialog::Help),
+                    _ => {
+                        self.data.light = !light;
+                        apply_theme(&ctx, self.data.light, self.pal().accent);
+                        self.save();
+                    }
                 }
             }
         }
-        let label = pos2(x + 18., y + 304.);
+        let label = pos2(x + 18., y + 175.);
         if private {
             p.text(label, Align2::LEFT_CENTER, "INCOGNITO", mono(12.), c.accent);
             let mut pane = box_ui(
                 ui,
                 "temporary",
-                rect(x + 18., y + 329., w - 36., bottom - y - 331.),
+                rect(x + 18., y + 200., w - 36., bottom - y - 202.),
             );
             pane.label(text(
                 "History, memory and clipboard copying are off.",
@@ -1542,7 +1532,7 @@ impl App {
             mono(12.),
             c.dim,
         );
-        let search = rect(x + 18., y + 325., w - 36., 35.);
+        let search = rect(x + 18., y + 196., w - 36., 35.);
         p.rect_filled(search, 0, c.card);
         let sc = search.left_center() + vec2(15., -1.);
         p.circle_stroke(sc, 5., Stroke::new(1.3_f32, c.dim));
@@ -1573,7 +1563,7 @@ impl App {
                 self.filter.clear();
             }
         }
-        let mut area = box_ui(ui, "history", rect(x, y + 372., w, bottom - y - 376.));
+        let mut area = box_ui(ui, "history", rect(x, y + 243., w, bottom - y - 247.));
         let q = self.filter.to_lowercase();
         let mut choose = None;
         let mut change = None;
@@ -1673,7 +1663,7 @@ impl App {
         // CHAT | AGENT, saved per chat.
         let agent = self.agent_mode();
         let p = ui.painter().clone();
-        let mut x = r.center().x - 72.;
+        let mut x = r.center().x - 99.;
         for (label, on, w) in [("CHAT", false, 72.), ("AGENT", true, 72.)] {
             let seg = rect(x, y, w, 38.);
             let resp = mouse(ui, ("mode", on), seg).on_hover_text(if on {
@@ -1696,6 +1686,26 @@ impl App {
                 self.set_agent(on);
             }
             x += w - 1.;
+        }
+        let seg = rect(x + 9., y, 46., 38.);
+        let on = self.voice.is_some();
+        let resp = mouse(ui, "voice", seg).on_hover_text(if on {
+            "Hang up"
+        } else {
+            "Talk out loud, like a phone call. Speech stays on this PC"
+        });
+        if on {
+            p.rect_filled(seg, 0, c.pick);
+        }
+        outline(&p, seg, if resp.hovered() { c.accent } else { c.edge });
+        let color = match on {
+            true => Color32::BLACK,
+            false if resp.hovered() => c.accent,
+            false => c.dim,
+        };
+        handset(&p, seg.center(), on, color);
+        if resp.clicked() {
+            self.toggle_voice(ui.ctx());
         }
         let private = self.private.is_some();
         let toggle = rect(r.right() - 46., y, 46., 38.);
@@ -1786,11 +1796,11 @@ impl App {
                 }
             });
         let y = r.bottom() - 27.;
-        let wide = r.width() > 760.;
+        let wide = r.width() > 700.;
         // The model, shortened if its name does not fit beside the rest.
         let name = self.model_name(self.model).to_uppercase();
         let size = |s: &str| p.layout_no_wrap(s.into(), mono(12.), c.ink).size().x;
-        let room = r.width() - if wide { 520. } else { 380. };
+        let room = r.width() - if wide { 456. } else { 316. };
         let mut shown = name.clone();
         while size(&shown) > room && shown.pop().is_some() {}
         if shown != name {
@@ -1860,28 +1870,8 @@ impl App {
                 accent,
             );
         }
-        let seg = rect(r.right() - 188., y - 15., 38., 30.);
-        let on = self.voice.is_some();
-        let resp = mouse(ui, "voice", seg).on_hover_text(if on {
-            "Hang up"
-        } else {
-            "Talk out loud, like a phone call. Speech stays on this PC"
-        });
-        if on {
-            p.rect_filled(seg, 0, c.pick);
-        }
-        outline(&p, seg, if resp.hovered() { accent } else { c.edge });
-        let color = match on {
-            true => Color32::BLACK,
-            false if resp.hovered() => accent,
-            false => c.dim,
-        };
-        handset(&p, seg.center(), on, color);
-        if resp.clicked() {
-            self.toggle_voice(&ctx);
-        }
         // Dictation: the words land in the box, and nothing is sent by itself.
-        let seg = rect(seg.right() + 8., y - 15., 38., 30.);
+        let seg = rect(r.right() - 126., y - 15., 38., 30.);
         let resp = mouse(ui, "dictate", seg).on_hover_text(if self.mic.is_some() {
             "Stop dictating"
         } else {
@@ -1899,29 +1889,29 @@ impl App {
             None if resp.hovered() => accent,
             None => c.dim,
         };
-        let (at, pen) = (seg.center(), Stroke::new(1.5_f32, color));
+        let (at, pen) = (seg.center(), Stroke::new(1.3_f32, color));
         if hot.is_some_and(|h| h.0 == State::Decoding) {
             for i in -1..=1 {
                 p.circle_filled(at + vec2(i as f32 * 7., 0.), 2., color);
             }
         } else {
             p.rect_filled(
-                Rect::from_center_size(at - vec2(0., 3.), vec2(6., 11.)),
-                3,
+                Rect::from_center_size(at - vec2(0., 2.5), vec2(4.6, 8.4)),
+                2,
                 color,
             );
             let arc = (0..=10).map(|i| {
                 let a = i as f32 / 10. * std::f32::consts::PI;
-                at + vec2(a.cos() * 6.5, a.sin() * 6.5 - 1.)
+                at + vec2(a.cos() * 5., a.sin() * 5. - 1.)
             });
             p.add(Shape::line(arc.collect(), pen));
-            p.line_segment([at + vec2(0., 5.5), at + vec2(0., 9.)], pen);
-            p.line_segment([at + vec2(-4., 9.), at + vec2(4., 9.)], pen);
+            p.line_segment([at + vec2(0., 4.), at + vec2(0., 6.8)], pen);
+            p.line_segment([at + vec2(-3., 6.8), at + vec2(3., 6.8)], pen);
         }
         if resp.clicked() {
             self.toggle_mic(&ctx);
         }
-        let button = rect(r.right() - 96., r.bottom() - 46., 88., 38.);
+        let button = rect(r.right() - 80., y - 15., 68., 30.);
         let send = mouse(ui, "send", button).on_hover_text(if self.busy {
             "Stop · Esc"
         } else {
@@ -1942,7 +1932,7 @@ impl App {
             button.center(),
             Align2::CENTER_CENTER,
             if self.busy { "STOP" } else { "SEND" },
-            mono(13.),
+            mono(12.),
             if send.hovered() || self.busy {
                 Color32::BLACK
             } else {
@@ -2518,7 +2508,7 @@ impl App {
         let popup=Modal::new(Id::new("dialog")).frame(Frame::new().fill(c.card).stroke(Stroke::new(1.0_f32,c.ink)).inner_margin(22)).show(ctx,|ui|{
             ui.set_width(475.);
             let tall=(ctx.content_rect().height()-190.).min(560.);
-            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::About=>("On this device","DONE"),Dialog::Models=>("Models","DONE"),Dialog::Remove(_)=>("Remove this model?","REMOVE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Freedom=>("Freedom mode","START"),Dialog::Help=>("Guide","DONE")};
+            let (name,action)=match d {Dialog::Memory=>("Memory","SAVE"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::Models=>("Models","DONE"),Dialog::Remove(_)=>("Remove this model?","REMOVE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Freedom=>("Freedom mode","START"),Dialog::Help=>("Guide","DONE")};
             ui.label(RichText::new(name).font(title(22.)));
             ui.add_space(4.);
             match d {
@@ -2560,6 +2550,14 @@ impl App {
                     ui.label(text("DOWNLOAD fetches the URL over HTTPS. Local file copies a GGUF already on this PC.",13.,c.dim));
                 }
                 Dialog::Settings=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|{
+                    ui.label(text("MODELS",12.,c.accent).font(mono(12.)));
+                    if option(ui,false,"Manage models","Install, add or remove local models, or pick a Claude or ChatGPT model.",c){self.find_clouds();self.dialog=Some(Dialog::Models);}
+                    ui.add_space(4.);
+                    if self.private.is_none(){
+                        ui.label(text("MEMORY",12.,c.accent).font(mono(12.)));
+                        if option(ui,false,"Edit memory","A note about you that is added to every regular chat with a local model.",c){self.edit=self.data.memory.clone();self.dialog=Some(Dialog::Memory);}
+                        ui.add_space(4.);
+                    }
                     ui.label(text("AGENT ACTIONS",12.,c.accent).font(mono(12.)));
                     if option(ui,!self.data.auto,"Confirm each action","Commands, file writes, web searches and page fetches wait for your approval. Recommended.",c){self.data.auto=false;self.always=false;self.save();}
                     if option(ui,self.data.auto,"Autonomous","Agent and Freedom modes act without asking. A model can delete or overwrite files by mistake, and a web page it reads could mislead it. There is no undo.",c){self.data.auto=true;self.save();}
@@ -2575,6 +2573,13 @@ impl App {
                     if push!=self.data.push_to_talk{self.save();if self.voice.is_some(){self.start_voice(ctx);}}
                     ui.add_space(4.);
                     self.connections(ui,c);
+                    ui.add_space(4.);
+                    ui.label(text("ABOUT",12.,c.accent).font(mono(12.)));
+                    ui.label("Local models run in this process with no server and no telemetry. If you pick a Claude or ChatGPT model, your messages to it, and in Freedom mode your screen, go to that company under your own account. Otherwise the network is used only for downloads you start and for what Agent and Freedom modes do: web searches, page fetches and any command or app that goes online.");
+                    ui.label(text("PRIVACY",12.,c.accent).font(mono(12.)));
+                    ui.label("Regular chats and memory are encrypted for your Windows account in %LOCALAPPDATA%\\Emancipated.");
+                    ui.label(text("Other programs running as you may access saved data. Incognito skips the library. Windows paging, screen capture and crash dumps are outside the app’s control.",14.,c.dim));
+                    ui.label(text("8,192 tokens per request. Older exchanges are omitted when necessary. The model unloads after 3 minutes idle.",14.,c.dim));
                 });}
                 Dialog::Help=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|guide(ui,c));}
                 Dialog::Voice=>{
@@ -2586,14 +2591,6 @@ impl App {
                 Dialog::Freedom=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|self.freedom_setup(ui,c));}
                 Dialog::Rename=>{ui.add(TextEdit::singleline(&mut self.edit).desired_width(f32::INFINITY).char_limit(90));}
                 Dialog::Delete=>{ui.label("This removes the conversation from your encrypted library. This action cannot be undone.");}
-                Dialog::About=>{
-                    ui.label(text("LOCAL INFERENCE",12.,c.accent).font(mono(12.)));
-                    ui.label("Local models run in this process with no server and no telemetry. If you pick a Claude or ChatGPT model, your messages to it, and in Freedom mode your screen, go to that company under your own account. Otherwise the network is used only for downloads you start and for what Agent and Freedom modes do: web searches, page fetches and any command or app that goes online.");
-                    ui.label(text("PRIVACY",12.,c.accent).font(mono(12.)));
-                    ui.label("Regular chats and memory are encrypted for your Windows account in %LOCALAPPDATA%\\Emancipated.");
-                    ui.label(text("Other programs running as you may access saved data. Incognito skips the library. Windows paging, screen capture and crash dumps are outside the app’s control.",14.,c.dim));
-                    ui.label(text("8,192 tokens per request. Older exchanges are omitted when necessary. The model unloads after 3 minutes idle.",14.,c.dim));
-                }
             }
             ui.add_space(6.);
             ui.horizontal(|ui|{
@@ -2610,7 +2607,7 @@ impl App {
                         Dialog::Custom=>{let url=self.cm_url.trim().to_string();if !url.is_empty(){self.add_custom(Source::Url(url),0);}return;}
                         Dialog::Voice=>{self.catalog.start_speech();return;}
                         Dialog::Freedom=>{self.begin_freedom(ctx);return;}
-                        Dialog::About|Dialog::Models|Dialog::Settings|Dialog::Voices|Dialog::Help=>()
+                        Dialog::Models|Dialog::Settings|Dialog::Voices|Dialog::Help=>()
                     }
                     self.dialog=None;
                 }
@@ -2621,7 +2618,7 @@ impl App {
                     let bytes=std::fs::metadata(&path).map(|m|m.len()).unwrap_or(0);
                     self.add_custom(Source::File(path),bytes);
                 }
-                if !matches!(d,Dialog::About|Dialog::Models|Dialog::Settings|Dialog::Voices|Dialog::Help)&&ui.button("CANCEL").clicked(){self.dialog=None;}
+                if !matches!(d,Dialog::Models|Dialog::Settings|Dialog::Voices|Dialog::Help)&&ui.button("CANCEL").clicked(){self.dialog=None;}
             });
         });
         if popup.should_close() {
@@ -2682,7 +2679,7 @@ const GUIDE: [(&str, &str); 13] = [
     ),
     (
         "CALLS AND VOICES",
-        "Press the **phone** under the message box and just talk, like a phone call. Replies are short and spoken in a natural voice, and it answers as soon as you finish. Just talk over it to interrupt, or click the dot. A quick “yeah” or “okay” does not stop it. **Mute** pauses the microphone. The whole call is written into the chat when you hang up. The first call downloads the speech models.\n\nPick one of ten voices from the call screen or **Settings**; choosing one plays a sample. **Settings** also has **Push to talk**, which records only while you hold **F2** or the button. The app filters its own voice out of the microphone, but headphones still work best.\n\nAgent chats work on calls too, but approvals always need a click. Calls are in English. Audio is never saved or sent anywhere, though with a Claude or ChatGPT model the words go to that company.",
+        "Press the **phone** at the top, next to Agent, and just talk, like a phone call. Replies are short and spoken in a natural voice, and it answers as soon as you finish. Just talk over it to interrupt, or click the dot. A quick “yeah” or “okay” does not stop it. **Mute** pauses the microphone. The whole call is written into the chat when you hang up. The first call downloads the speech models.\n\nPick one of ten voices from the call screen or **Settings**; choosing one plays a sample. **Settings** also has **Push to talk**, which records only while you hold **F2** or the button. The app filters its own voice out of the microphone, but headphones still work best.\n\nAgent chats work on calls too, but approvals always need a click. Calls are in English. Audio is never saved or sent anywhere, though with a Claude or ChatGPT model the words go to that company.",
     ),
     (
         "INCOGNITO",
@@ -2690,7 +2687,7 @@ const GUIDE: [(&str, &str); 13] = [
     ),
     (
         "MEMORY",
-        "**Memory** in the sidebar is a note you write about yourself or your preferences. It is added to every regular chat. The app never writes to it. Clear it and save to forget.",
+        "**Memory**, in **Settings**, is a note you write about yourself or your preferences. It is added to every regular chat. The app never writes to it. Clear it and save to forget.",
     ),
     (
         "CLAUDE AND CHATGPT",
@@ -2698,7 +2695,7 @@ const GUIDE: [(&str, &str); 13] = [
     ),
     (
         "MODELS",
-        "Open **Models** to switch or install. Catalog models download with one click and are verified, and **Install all** gets every one. Right-click an installed model to remove it. **Add a model** accepts any GGUF file or link, so only add files you trust, and pick the matching prompt format. Bigger models answer better but need more graphics memory.",
+        "Pick a model next to **Effort**. **Settings**, then **Manage models**, is where you install them. Catalog models download with one click and are verified, and **Install all** gets every one. Right-click an installed model to remove it. **Add a model** accepts any GGUF file or link, so only add files you trust, and pick the matching prompt format. Bigger models answer better but need more graphics memory.",
     ),
     (
         "UNCENSORED MODELS",
@@ -2716,20 +2713,46 @@ fn guide(ui: &mut Ui, c: Palette) {
 fn handset(p: &egui::Painter, at: Pos2, down: bool, color: Color32) {
     use std::f32::consts::PI;
     let (turn, at) = if down {
-        (0., at + vec2(0., 5.))
+        (0., at + vec2(0., 4.))
     } else {
-        (-0.75 * PI, at + vec2(3., -3.))
+        (-0.75 * PI, at + vec2(2.2, -2.2))
     };
     let point =
         |a: f32, r: f32| at + egui::emath::Rot2::from_angle(turn) * vec2(a.cos() * r, a.sin() * r);
-    let arc = (0..=12).map(|i| point(PI * (1.08 + 0.84 * i as f32 / 12.), 9.));
-    p.add(Shape::line(arc.collect(), Stroke::new(2.5_f32, color)));
+    let arc = (0..=12).map(|i| point(PI * (1.08 + 0.84 * i as f32 / 12.), 6.8));
+    p.add(Shape::line(arc.collect(), Stroke::new(2_f32, color)));
     for a in [1.08, 1.92] {
         p.line_segment(
-            [point(PI * a, 10.2), point(PI * a, 5.2)],
-            Stroke::new(5_f32, color),
+            [point(PI * a, 7.6), point(PI * a, 4.)],
+            Stroke::new(3.8_f32, color),
         );
     }
+}
+fn gear(p: &egui::Painter, at: Pos2, color: Color32) {
+    p.circle_stroke(at, 4.6, Stroke::new(2.4_f32, color));
+    for i in 0..8 {
+        let d = Vec2::angled(i as f32 * std::f32::consts::PI / 4.);
+        p.line_segment([at + d * 5.4, at + d * 8.6], Stroke::new(2.6_f32, color));
+    }
+}
+fn sun(p: &egui::Painter, at: Pos2, color: Color32) {
+    p.circle_filled(at, 3.8, color);
+    for i in 0..8 {
+        let d = Vec2::angled(i as f32 * std::f32::consts::PI / 4.);
+        p.line_segment([at + d * 6.2, at + d * 8.8], Stroke::new(1.5_f32, color));
+    }
+}
+fn moon(p: &egui::Painter, at: Pos2, color: Color32) {
+    // Two arcs between the same tips: the outer edge and the shadow's.
+    let arc = |center: Vec2, r: f32, from: f32, to: f32| {
+        (0..=16).map(move |i| at + center + Vec2::angled(from + (to - from) * i as f32 / 16.) * r)
+    };
+    let outer = arc(Vec2::ZERO, 7.5, 0.12, 4.593);
+    let edge = outer.chain(arc(vec2(3.25, -3.25), 5.9, 3.932, 0.78));
+    p.add(Shape::closed_line(
+        edge.collect(),
+        Stroke::new(1.4_f32, color),
+    ));
 }
 // Sunglasses, for incognito.
 fn sunglasses(p: &egui::Painter, at: Pos2, color: Color32) {
