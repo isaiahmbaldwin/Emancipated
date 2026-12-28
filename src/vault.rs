@@ -42,6 +42,21 @@ pub struct Library {
     pub free_mic: bool,
     #[serde(default)]
     pub projects: Vec<Project>,
+    // What models call the user. Empty for nothing.
+    #[serde(default)]
+    pub nickname: String,
+    // The user's own note also goes to Claude and ChatGPT.
+    #[serde(default)]
+    pub share_memory: bool,
+    // Chats do not add to the memory.
+    #[serde(default)]
+    pub no_learning: bool,
+    // Freebird was started before, so it needs no introduction.
+    #[serde(default)]
+    pub free_ready: bool,
+    // The first-run window has been shown.
+    #[serde(default)]
+    pub welcomed: bool,
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Chat {
@@ -55,6 +70,9 @@ pub struct Chat {
     // The id of the project it belongs to, or 0.
     #[serde(default)]
     pub project: u64,
+    // How many of its turns the memory has already looked at.
+    #[serde(default)]
+    pub noted: usize,
 }
 pub struct Vault {
     dir: PathBuf,

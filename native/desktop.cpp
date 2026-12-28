@@ -556,36 +556,149 @@ extern "C" bool desk_scroll(int x, int y, int notches) {
     mouse_event_at(in, x, y, MOUSEEVENTF_WHEEL, static_cast<DWORD>(notches * WHEEL_DELTA));
     return send(in);
 }
+// Keys the user still holds, such as those of the shortcut that opened the bar,
+// would turn letters into commands.
+void let_go(std::vector<INPUT> &in) {
+    for (WORD vk : {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN})
+        if (GetAsyncKeyState(vk) & 0x8000) in.push_back(key(vk, true));
+}
 // Keys go down in order and come up in reverse.
 extern "C" bool desk_keys(const unsigned short *vk, int n) {
     std::vector<INPUT> in;
+    let_go(in);
     for (int i = 0; i < n; i++) in.push_back(key(vk[i], false));
     for (int i = n; i-- > 0;) in.push_back(key(vk[i], true));
     return send(in);
 }
-extern "C" bool desk_type(const wchar_t *s) {
-    std::vector<INPUT> in;
+namespace {
+// A window that lends the clipboard one text and notices when it is read.
+struct Lender { std::wstring text; ULONGLONG read = 0; };
+HGLOBAL copy(const void *p, size_t n) {
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, n);
+    if (h) {
+        memcpy(GlobalLock(h), p, n);
+        GlobalUnlock(h);
+    }
+    return h;
+}
+LRESULT CALLBACK lend_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_RENDERFORMAT && w == CF_UNICODETEXT) {
+        auto &it = *reinterpret_cast<Lender *>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        SetClipboardData(CF_UNICODETEXT, copy(it.text.c_str(), (it.text.size() + 1) * sizeof(wchar_t)));
+        it.read = GetTickCount64();
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+bool open_clipboard(HWND h) {
+    for (int i = 0; i < 25; i++) {
+        if (OpenClipboard(h)) return true;
+        Sleep(8);
+    }
+    return false;
+}
+// Paste, then give the user their clipboard back. False if nothing read it.
+bool paste(const std::wstring &s) {
+    static const wchar_t *cls = [] {
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = lend_proc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"EmancipatedClipboard";
+        RegisterClassW(&wc);
+        return wc.lpszClassName;
+    }();
+    HWND h = CreateWindowExW(0, cls, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!h) return false;
+    Lender it{s};
+    SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&it));
+    if (!open_clipboard(h)) { DestroyWindow(h); return false; }
+    std::vector<std::pair<UINT, HGLOBAL>> old;
+    for (UINT f = EnumClipboardFormats(0); f; f = EnumClipboardFormats(f)) {
+        // These are handles to drawings, not memory. Windows remakes a bitmap
+        // from the copy of its data that comes with it.
+        if (f == CF_BITMAP || f == CF_PALETTE || f == CF_METAFILEPICT || f == CF_ENHMETAFILE || f == CF_OWNERDISPLAY
+            || (f >= CF_DSPTEXT && f <= CF_DSPENHMETAFILE) || (f >= CF_PRIVATEFIRST && f <= CF_GDIOBJLAST)) continue;
+        HANDLE d = GetClipboardData(f);
+        const void *p = d ? GlobalLock(d) : nullptr;
+        if (!p) continue;
+        if (HGLOBAL c = copy(p, GlobalSize(d))) old.push_back({f, c});
+        GlobalUnlock(d);
+    }
+    EmptyClipboard();
+    // Keep it out of clipboard history and off the user's other devices.
+    const DWORD no = 0;
+    for (auto name : {L"ExcludeClipboardContentFromMonitorProcessing", L"CanIncludeInClipboardHistory", L"CanUploadToCloudClipboard"})
+        SetClipboardData(RegisterClipboardFormatW(name), copy(&no, sizeof no));
+    SetClipboardData(CF_UNICODETEXT, nullptr);
+    CloseClipboard();
+    const DWORD mine = GetClipboardSequenceNumber();
+    const unsigned short ctrl_v[] = {VK_CONTROL, 'V'};
+    bool ok = desk_keys(ctrl_v, 2);
+    const auto begun = GetTickCount64();
+    // Some apps read it twice, so it stays a moment longer.
+    while (ok && GetTickCount64() - (it.read ? it.read : begun) < (it.read ? 90u : 700u)) {
+        MSG msg;
+        while (PeekMessageW(&msg, h, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 5, QS_ALLINPUT);
+    }
+    // Something copied in the meantime is newer than what was saved.
+    const bool ours = GetClipboardOwner() == h || GetClipboardSequenceNumber() == mine;
+    if (ours && open_clipboard(h)) {
+        EmptyClipboard();
+        for (auto &[f, d] : old) if (SetClipboardData(f, d)) d = nullptr;
+        CloseClipboard();
+    }
+    for (auto &[f, d] : old) if (d) GlobalFree(d);
+    DestroyWindow(h);
+    return it.read != 0;
+}
+// One key at a time. Many apps scramble letters that arrive faster than this.
+bool strike(const std::wstring &s) {
     bool ok = true;
-    for (; *s; s++) {
-        if (*s == L'\r') continue;
-        if (*s == L'\n' || *s == L'\t') {
-            in.push_back(key(*s == L'\n' ? VK_RETURN : VK_TAB, false));
-            in.push_back(key(*s == L'\n' ? VK_RETURN : VK_TAB, true));
+    for (wchar_t c : s) {
+        if (c == L'\r') continue;
+        std::vector<INPUT> in;
+        if (c == L'\n' || c == L'\t') {
+            in = {key(c == L'\n' ? VK_RETURN : VK_TAB, false), key(c == L'\n' ? VK_RETURN : VK_TAB, true)};
         } else for (DWORD up : {0ul, static_cast<DWORD>(KEYEVENTF_KEYUP)}) {
             INPUT i{};
             i.type = INPUT_KEYBOARD;
-            i.ki.wScan = *s;
+            i.ki.wScan = c;
             i.ki.dwFlags = KEYEVENTF_UNICODE | up;
             i.ki.dwExtraInfo = OURS;
             in.push_back(i);
         }
-        // Apps drop characters when a long text arrives in one burst.
-        if (in.size() >= 40 || !s[1]) {
-            ok = send(in) && ok;
-            in.clear();
-            Sleep(4);
-        }
+        ok = send(in) && ok;
+        Sleep(12);
     }
+    return ok;
+}
+}
+// Text goes in whole by pasting: it is instant and nothing can garble it. Tabs
+// and a last Enter are real keys, since they move between fields and submit.
+extern "C" bool desk_type(const wchar_t *text) {
+    std::wstring part;
+    bool ok = true;
+    const auto flush = [&] {
+        // A letter or two may be a shortcut of the app.
+        if (!part.empty()) ok = ((part.size() > 3 && paste(part)) || strike(part)) && ok;
+        part.clear();
+    };
+    std::vector<INPUT> held;
+    let_go(held);
+    if (!held.empty()) send(held);
+    const std::wstring_view all(text);
+    const auto last = all.find_last_not_of(L"\r\n");
+    for (size_t i = 0; i < all.size(); i++) {
+        const wchar_t c = all[i];
+        if (c == L'\r') continue;
+        if (c == L'\t' || (c == L'\n' && (last == all.npos || i > last))) {
+            flush();
+            ok = strike(std::wstring(1, c)) && ok;
+        } else if (c == L'\n') part += L"\r\n";
+        else part += c;
+    }
+    flush();
     return ok;
 }
 // The active window as "title\nclass", then the titles of the others.

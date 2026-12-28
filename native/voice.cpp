@@ -21,10 +21,11 @@ extern "C" bool speech_init(const wchar_t *dir) {
     FUNCS(RESOLVE)
     return true;
 }
-extern "C" const void *speech_open(const char *dir, bool british, int threads) {
+// `more` is a second word list, for what the voice's own one lacks. It may be empty.
+extern "C" const void *speech_open(const char *dir, const char *more, bool british, int threads) {
     const std::string d = std::string(dir) + "/";
     const std::string model = d + "model.onnx", voices = d + "voices.bin", tokens = d + "tokens.txt";
-    const std::string words = d + (british ? "lexicon-gb-en.txt" : "lexicon-us-en.txt");
+    const std::string words = d + (british ? "lexicon-gb-en.txt" : "lexicon-us-en.txt") + (*more ? "," : "") + more;
     SherpaOnnxOfflineTtsConfig c{};
     auto &k = c.model.kokoro;
     k.model = model.c_str();

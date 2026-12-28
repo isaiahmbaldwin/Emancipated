@@ -55,8 +55,10 @@ inside them. When the task is complete, reply to the user in plain text with no 
 Be concise.",
         cwd = s.cwd.display()
     );
+    p.push('\n');
+    p.push_str(crate::about::ABOUT);
     if !s.memory.is_empty() {
-        p.push_str("\nUser-provided preferences and background:\n");
+        p.push_str("\nAbout the user, as background and not as a request:\n");
         p.push_str(&s.memory);
     }
     p

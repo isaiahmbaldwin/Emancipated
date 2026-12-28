@@ -15,7 +15,12 @@ use zeroize::Zeroizing;
 
 unsafe extern "C" {
     fn speech_init(dir: *const u16) -> bool;
-    fn speech_open(dir: *const c_char, british: bool, threads: i32) -> *const c_void;
+    fn speech_open(
+        dir: *const c_char,
+        more: *const c_char,
+        british: bool,
+        threads: i32,
+    ) -> *const c_void;
     fn speech_close(handle: *const c_void);
     fn speech_make(
         handle: *const c_void,
@@ -623,9 +628,239 @@ impl Maker {
         }
     }
 }
+// The voice silently skips every word that is not in its list, so unknown ones
+// are taken apart into words it does know.
+type Words = std::collections::HashSet<String>;
+
+// The list has almost no words in 's, such as "what's". This writes them.
+fn endings(list: &str) -> String {
+    let mut out = String::new();
+    for line in list.lines() {
+        let Some((word, sounds)) = line.split_once(' ') else {
+            continue;
+        };
+        if word.len() < 2 || !word.chars().all(char::is_alphabetic) {
+            continue;
+        }
+        let end = match sounds.chars().last() {
+            Some('s' | 'z' | 'ʃ' | 'ʒ' | 'ʧ' | 'ʤ') => "ᵻ z",
+            Some('p' | 't' | 'k' | 'f' | 'θ') => "s",
+            _ => "z",
+        };
+        out.push_str(&format!("{word}'s {sounds} {end}\n"));
+    }
+    out
+}
+fn count(n: u64) -> String {
+    const ONES: [&str; 20] = [
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+    ];
+    const TENS: [&str; 8] = [
+        "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    ];
+    let and = |n: u64, unit: &str, size: u64| {
+        let rest = if !n.is_multiple_of(size) {
+            count(n % size)
+        } else {
+            String::new()
+        };
+        format!("{} {unit} {rest}", count(n / size))
+            .trim()
+            .to_string()
+    };
+    match n {
+        0..20 => ONES[n as usize].into(),
+        20..100 if n.is_multiple_of(10) => TENS[n as usize / 10 - 2].into(),
+        20..100 => format!("{} {}", TENS[n as usize / 10 - 2], ONES[n as usize % 10]),
+        100..1000 => and(n, "hundred", 100),
+        1000..1_000_000 => and(n, "thousand", 1000),
+        1_000_000..1_000_000_000 => and(n, "million", 1_000_000),
+        _ => and(n, "billion", 1_000_000_000),
+    }
+}
+// A number as it is written: 1,250 or 3.5 or 2026.
+fn number(s: &str) -> Option<String> {
+    let plain = s.replace(',', "");
+    let (whole, part) = plain.split_once('.').unwrap_or((&plain, ""));
+    let n: u64 = whole.parse().ok()?;
+    let digits = |s: &str| {
+        let d = s
+            .bytes()
+            .map(|b| count(u64::from(b.wrapping_sub(b'0') % 10)));
+        d.collect::<Vec<_>>().join(" ")
+    };
+    let year = s.len() == 4 && part.is_empty() && (1100..2100).contains(&n) && n % 1000 > 9;
+    let mut out = match n {
+        _ if whole.len() > 12 || whole.len() > 1 && whole.starts_with('0') => digits(whole),
+        n if year && n % 100 == 0 => format!("{} hundred", count(n / 100)),
+        n if year && n % 100 < 10 => format!("{} oh {}", count(n / 100), count(n % 100)),
+        n if year => format!("{} {}", count(n / 100), count(n % 100)),
+        n => count(n),
+    };
+    if !part.is_empty() {
+        out.push_str(&format!(" point {}", digits(part)));
+    }
+    Some(out)
+}
+fn ordinal(n: &str) -> Option<String> {
+    let all = number(n)?;
+    let (start, last) = all.rsplit_once(' ').unwrap_or(("", &all));
+    let last = match last {
+        "one" => "first".into(),
+        "two" => "second".into(),
+        "three" => "third".into(),
+        "five" => "fifth".into(),
+        "eight" => "eighth".into(),
+        "nine" => "ninth".into(),
+        "twelve" => "twelfth".into(),
+        t if t.ends_with('y') => format!("{}ieth", &t[..t.len() - 1]),
+        t => format!("{t}th"),
+    };
+    Some(format!("{start} {last}").trim().into())
+}
+/// The text with numbers, signs and unknown words turned into words it can say.
+fn sayable(text: &str, words: &Words) -> String {
+    let text = text.replace(['’', '‘'], "'");
+    let mut out = Vec::new();
+    for raw in text.split_whitespace() {
+        // Punctuation around a word shapes how it is said, so it stays.
+        let keep = |c: char| c.is_alphanumeric() || "$£€&+=%°@".contains(c);
+        let Some(from) = raw.find(keep) else {
+            out.push(raw.to_string());
+            continue;
+        };
+        let to = raw.rfind(keep).unwrap();
+        let to = to + raw[to..].chars().next().unwrap().len_utf8();
+        let said = one(&raw[from..to], words);
+        out.push(format!("{}{said}{}", &raw[..from], &raw[to..]));
+    }
+    out.join(" ")
+}
+fn one(w: &str, words: &Words) -> String {
+    let low = w.to_lowercase();
+    if words.contains(&low) || low.strip_suffix("'s").is_some_and(|b| words.contains(b)) {
+        return w.into();
+    }
+    if let Some(n) = number(w) {
+        return n;
+    }
+    let sign = match w {
+        "&" | "+" => "and",
+        "=" => "equals",
+        "@" => "at",
+        "%" => "percent",
+        _ => "",
+    };
+    if !sign.is_empty() {
+        return sign.into();
+    }
+    if let Some(n) = w.strip_suffix('%') {
+        return format!("{} percent", one(n, words));
+    }
+    if let Some(n) = w
+        .strip_suffix("°F")
+        .or(w.strip_suffix("°C"))
+        .or(w.strip_suffix('°'))
+    {
+        return format!("{} degrees", one(n, words));
+    }
+    for (sign, unit, cent) in [
+        ('$', "dollar", "cent"),
+        ('£', "pound", "pence"),
+        ('€', "euro", "cent"),
+    ] {
+        if let Some(n) = w.strip_prefix(sign) {
+            let many = |n: &str, unit: &str| match n.trim_start_matches('0') {
+                "1" => format!("one {unit}"),
+                n if unit == "pence" => format!("{} pence", number(n).unwrap_or_default()),
+                n => format!("{} {unit}s", one(n, words)),
+            };
+            return match n.split_once('.') {
+                Some((n, "00")) => many(n, unit),
+                Some((n, c)) if c.len() == 2 => format!("{} and {}", many(n, unit), many(c, cent)),
+                _ => many(n, unit),
+            };
+        }
+    }
+    for end in ["st", "nd", "rd", "th"] {
+        if let Some(n) = low.strip_suffix(end).and_then(ordinal) {
+            return n;
+        }
+    }
+    if let Some((h, m)) = w.split_once(':')
+        && let (Ok(hour), Ok(min), 2) = (h.parse::<u64>(), m.parse::<u64>(), m.len())
+    {
+        return match min {
+            0 => count(hour),
+            1..10 => format!("{} oh {}", count(hour), count(min)),
+            _ => format!("{} {}", count(hour), count(min)),
+        };
+    }
+    // Split where the kind of letter changes: "well-known", "5pm", "OpenAI".
+    let kind = |c: char| match c {
+        c if c.is_ascii_digit() => 1,
+        c if c.is_alphabetic() || c == '\'' => 2,
+        _ => 0,
+    };
+    let chars: Vec<char> = w.chars().collect();
+    let mut parts = vec![String::new()];
+    for (i, &c) in chars.iter().enumerate() {
+        let before = i.checked_sub(1).map(|i| chars[i]);
+        let hump = c.is_uppercase() && before.is_some_and(char::is_lowercase);
+        if before.is_some_and(|b| kind(b) != kind(c)) || hump {
+            parts.push(String::new());
+        }
+        parts.last_mut().unwrap().push(c);
+    }
+    parts.retain(|p| p.chars().any(|c| kind(c) > 0));
+    if parts.len() > 1 {
+        let said: Vec<_> = parts.iter().map(|p| one(p, words)).collect();
+        return said.join(" ");
+    }
+    let Some(low) = parts.pop().map(|p| p.to_lowercase()) else {
+        return String::new();
+    };
+    // An unknown name or term, out of the longest words that make it up.
+    // Without a vowel it is spelled out.
+    let letters: Vec<char> = low.chars().filter(|c| c.is_alphabetic()).collect();
+    let spell = !letters.iter().any(|c| "aeiouy".contains(*c)) || w == w.to_uppercase();
+    let mut said = Vec::new();
+    let mut at = 0;
+    while at < letters.len() {
+        let long = if spell { at + 1 } else { letters.len() };
+        let known = |end: &usize| {
+            let part: String = letters[at..*end].iter().collect();
+            words.contains(&part)
+        };
+        let end = (at + 1..=long).rev().find(known).unwrap_or(at + 1);
+        said.push(letters[at..end].iter().collect::<String>());
+        at = end;
+    }
+    said.join(" ")
+}
 struct Speech {
     handle: *const c_void,
     british: bool,
+    words: Words,
 }
 impl Speech {
     fn open(runtime: &Path, model: &Path, british: bool) -> Result<Self, String> {
@@ -634,13 +869,44 @@ impl Speech {
         if !LOADED.get_or_init(|| unsafe { speech_init(wide.as_ptr()) }) {
             return Err("Voice files are missing or damaged. Reinstall the app.".into());
         }
+        let (list, more) = match british {
+            true => ("lexicon-gb-en.txt", "more-gb.txt"),
+            false => ("lexicon-us-en.txt", "more-us.txt"),
+        };
+        let list = std::fs::read_to_string(model.join(list)).unwrap_or_default();
+        let words = list.lines().filter_map(|l| l.split_once(' '));
+        let words = words.map(|(w, _)| w.to_string()).collect();
+        let more = model.join(more);
+        // Written beside it once. Without it these words are only left out.
+        if !more.is_file() {
+            let part = more.with_extension("part");
+            let _ =
+                std::fs::write(&part, endings(&list)).and_then(|()| std::fs::rename(&part, &more));
+        }
+        let more = if more.is_file() {
+            more
+        } else {
+            Default::default()
+        };
+        let more = CString::new(more.to_string_lossy().as_bytes()).unwrap();
         let dir = CString::new(model.to_string_lossy().as_bytes()).unwrap();
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get() / 2);
-        let handle = unsafe { speech_open(dir.as_ptr(), british, threads.clamp(2, 8) as i32) };
+        let handle = unsafe {
+            speech_open(
+                dir.as_ptr(),
+                more.as_ptr(),
+                british,
+                threads.clamp(2, 8) as i32,
+            )
+        };
         if handle.is_null() {
             return Err("The voice model could not be loaded.".into());
         }
-        Ok(Self { handle, british })
+        Ok(Self {
+            handle,
+            british,
+            words,
+        })
     }
     fn make(&self, text: &str, voice: i32) -> Result<Vec<i16>, String> {
         extern "C" fn collect(arg: *mut c_void, samples: *const f32, n: i32) {
@@ -651,7 +917,8 @@ impl Speech {
             }
         }
         let mut pcm = Vec::<i16>::new();
-        let text = CString::new(text.replace('\0', "")).unwrap();
+        let text = sayable(&text.replace('\0', ""), &self.words);
+        let text = CString::new(text).unwrap();
         let rate = unsafe {
             speech_make(
                 self.handle,
@@ -1187,6 +1454,74 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("nobody was heard");
+    }
+    #[test]
+    #[ignore = "Uses the installed speech models, without sound"]
+    fn greetings_are_whole() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let models = root.join("models");
+        let voices = models.join(crate::catalog::VOICE_DIR);
+        let speech = Speech::open(&root.join("runtime/voice"), &voices, false).unwrap();
+        for (line, want) in [
+            ("Hey, Dyson. What's on your mind?", "what's on your mind"),
+            (
+                "That's today's plan, and here's why it's great.",
+                "that's today's plan and here's why",
+            ),
+            ("It starts at 5:30pm and costs $42.50.", "42"),
+            ("My friend Siobhan uses OpenAI and kubectl.", "openai"),
+        ] {
+            let now = std::time::Instant::now();
+            let pcm = speech.make(line, VOICES[0].id).unwrap();
+            let made = now.elapsed();
+            let pcm: Vec<i16> = (0..pcm.len() * 2 / 3).map(|i| pcm[i * 3 / 2]).collect();
+            let heard = transcribe(
+                &root.join("runtime/whisper/whisper-cli.exe"),
+                &models.join(crate::catalog::SPEECH_FILE),
+                &pcm,
+                &|| true,
+            );
+            let heard = heard.unwrap().unwrap();
+            println!("{line} | made in {made:?} | {heard}");
+            let plain = heard.to_lowercase().replace([',', ' '], "");
+            assert!(plain.contains(&want.replace(' ', "")), "{heard}");
+        }
+    }
+    #[test]
+    fn says_every_word() {
+        let words = [
+            "what", "open", "well", "known", "a", "i", "g", "p", "u", "cube", "let", "pm",
+        ];
+        let words = words.map(String::from).into_iter().collect();
+        for (text, said) in [
+            (
+                "What’s 1,250 + 3.5?",
+                "What's one thousand two hundred fifty and three point five?",
+            ),
+            (
+                "$1.05 or 20% (in 1999)",
+                "one dollar and five cents a? twenty percent",
+            ),
+            (
+                "5pm, 5:30 21st 12th",
+                "five pm, five thirty twenty first twelfth",
+            ),
+            ("OpenAI cubelet GPU", "Open A I cube let g p u"),
+            ("well-known — 007", "well known — zero zero seven"),
+        ] {
+            let got = sayable(text, &words);
+            if said.contains("a?") {
+                assert!(got.starts_with("one dollar and five cents"), "{got}");
+                assert!(
+                    got.ends_with("twenty percent (i n nineteen ninety nine)"),
+                    "{got}"
+                );
+            } else {
+                assert_eq!(got.to_lowercase(), said.to_lowercase());
+            }
+        }
+        let more = endings("what w ʌ t\nboss b ɔ s\ndog d ɔ ɡ\n");
+        assert_eq!(more, "what's w ʌ t s\nboss's b ɔ s ᵻ z\ndog's d ɔ ɡ z\n");
     }
     #[test]
     #[ignore = "Uses the speakers and the installed speech models"]

@@ -313,6 +313,54 @@ mod tests {
         assert_eq!(keys("ctrl+banana"), None);
         assert_eq!(keys(""), None);
     }
+    // Types into a file of its own in the real Notepad, saves it and compares.
+    #[test]
+    #[ignore = "Takes the keyboard for a few seconds"]
+    fn types_exactly() {
+        start(None);
+        let path =
+            std::env::temp_dir().join(format!("emancipated-typing-{}.txt", std::process::id()));
+        std::fs::write(&path, "").unwrap();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        assert!(open(&path.to_string_lossy()));
+        let begun = std::time::Instant::now();
+        // Never type unless this file is the one in front.
+        let front = || windows().0.contains(&name);
+        while !front() && begun.elapsed().as_secs() < 6 {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        settle(Duration::from_millis(1500));
+        let long = "The quick brown fox jumps over 13 lazy dogs; \"Ünïcode\" — it's 100% fine! "
+            .repeat(12);
+        let mut want = String::new();
+        for part in [
+            "Hey",
+            "\n",
+            &long,
+            "\n",
+            "Line one\nLine two\tTabbed\n",
+            "ok",
+        ] {
+            assert!(front(), "another window came to the front");
+            let now = std::time::Instant::now();
+            assert!(type_text(part));
+            println!("{} letters in {:?}", part.chars().count(), now.elapsed());
+            want.push_str(part);
+        }
+        assert!(front());
+        press(&keys("ctrl+s").unwrap());
+        std::thread::sleep(Duration::from_millis(900));
+        let got = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\r\n", "\n")
+            .replace('\r', "\n");
+        if front() {
+            press(&keys("ctrl+w").unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(got.trim_start_matches('\u{feff}'), want);
+    }
     #[test]
     #[ignore = "Draws on the screen and saves a screenshot to DRAW_SHOT"]
     fn drawings_show() {

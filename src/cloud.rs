@@ -23,7 +23,7 @@ pub fn shareable(turns: &[Turn]) -> Vec<Turn> {
 }
 
 pub const CHAT: &str = "You are a helpful assistant in a desktop chat app. Give accurate, clear \
-answers in Markdown. You have no tools and cannot see the user's files or screen.";
+answers in Markdown. In a chat you have no tools and cannot see the user's files or screen.";
 const EFFORT: [&str; 3] = ["low", "medium", "high"];
 
 /// The conversation the vendor's program currently has open.

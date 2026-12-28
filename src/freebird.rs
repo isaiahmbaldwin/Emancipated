@@ -1,6 +1,7 @@
 //! Freebird: an agent that sees the screen and works the mouse, keyboard and
 //! programs. Actions run while the model is still writing the rest of its reply.
 use crate::{
+    about::ABOUT,
     agent::{self, Approval},
     desktop::{self, Draw, Element, Shot},
     engine::{Engine, Event, Msg, Role, Spec, Step, cap},
@@ -91,10 +92,10 @@ const ACTIONS: &str = r#"{"do":"open","target":"Spotify"}  open an app by name, 
 @POINT@
 {"do":"type","text":"hello\n"}  types into the focused field; \n presses Enter
 {"do":"key","keys":"ctrl+s"}
-{"do":"wait","ms":500}  rarely needed: opening waits by itself, and you always see a settled screen
+{"do":"wait","ms":500}  only for something slow like a download. Never after open, which waits by itself.
 {"do":"run","command":"..."}  run a cmd command and read its output. Best for files and system tasks.
 {"do":"read","path":"..."}  {"do":"list","path":"..."}  {"do":"write","path":"...","content":"..."}
-{"do":"search","query":"..."}  {"do":"web","url":"https://..."}  look something up without the browser
+{"do":"search","query":"..."}  {"do":"web","url":"https://..."}  look something up yourself. The user sees nothing of it, so to show a site or its search results, open its address instead.
 {"do":"look"}  see the screen again before continuing
 {"do":"note","text":"..."}  show the user a short text on their screen
 {"do":"ask","text":"..."}  ask the user something you need to know, then wait for the answer. Send it last.
@@ -114,7 +115,8 @@ Typing is better than clicking keys on the screen: in Calculator use {"do":"type
 Send {"do":"done","text":"Calculator shows 144."} as soon as the list shows the result."#;
 
 fn rules(places: &str) -> String {
-    RULES
+    let about = "\n- If the user asks about you or the app, answer in the text of done.\n";
+    (RULES.to_string() + about + ABOUT)
         .replace("@ACTIONS@", ACTIONS)
         .replace("@POINT@", places)
 }
@@ -160,17 +162,7 @@ impl Drop for Pipe {
 }
 impl Pipe {
     fn open(cmd: &mut Command) -> Result<Self, String> {
-        // API keys would bill per use instead of using the plan.
-        for (name, _) in std::env::vars_os() {
-            let n = name.to_string_lossy();
-            if ["ANTHROPIC_", "CLAUDE", "OPENAI_"]
-                .iter()
-                .any(|p| n.starts_with(p))
-            {
-                cmd.env_remove(&name);
-            }
-        }
-        let mut child = cmd
+        let mut child = on_plan(cmd)
             .current_dir(std::env::temp_dir())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -260,11 +252,12 @@ pub fn claude_exe() -> Option<PathBuf> {
             .into_iter()
             .find(|p| p.is_file())
         })
+        .or_else(|| from_winget("Anthropic.ClaudeCode", "claude"))
 }
 /// Codex, on the PATH or inside the ChatGPT desktop app.
 pub fn codex_exe() -> Option<PathBuf> {
     use windows_sys::Win32::Storage::Packaging::Appx::*;
-    if let Some(p) = on_path("codex.exe") {
+    if let Some(p) = on_path("codex.exe").or_else(|| from_winget("OpenAI.Codex", "codex")) {
         return Some(p);
     }
     let family: Vec<u16> = "OpenAI.Codex_2p2nqsd0c76g0\0".encode_utf16().collect();
@@ -300,6 +293,81 @@ pub fn codex_exe() -> Option<PathBuf> {
         let dir = PathBuf::from(String::from_utf16_lossy(&path[..n as usize - 1]));
         Some(dir.join(r"app\resources\codex.exe")).filter(|p| p.is_file())
     }
+}
+
+// Without API keys, which would bill per use instead of using the plan.
+fn on_plan(cmd: &mut Command) -> &mut Command {
+    for (name, _) in std::env::vars_os() {
+        let n = name.to_string_lossy();
+        if ["ANTHROPIC_", "CLAUDE", "OPENAI_"]
+            .iter()
+            .any(|p| n.starts_with(p))
+        {
+            cmd.env_remove(&name);
+        }
+    }
+    cmd
+}
+/// Whether the vendor's program says it is signed in. None if it is missing.
+pub fn signed_in(claude: bool) -> Option<bool> {
+    let (exe, ask) = match claude {
+        true => (claude_exe()?, ["auth", "status"]),
+        false => (codex_exe()?, ["login", "status"]),
+    };
+    let mut cmd = Command::new(exe);
+    let cmd = cmd.args(ask).stdin(Stdio::null()).creation_flags(NO_WINDOW);
+    Some(on_plan(cmd).output().is_ok_and(|o| o.status.success()))
+}
+/// Install the vendor's program from Windows' own catalog, or have it ask the
+/// user to sign in. Both happen in a window of their own, where the user decides.
+pub fn set_up(claude: bool) -> Result<(), String> {
+    const NEW_WINDOW: u32 = 0x10;
+    let (exe, id, login): (_, _, &[&str]) = match claude {
+        true => (claude_exe(), "Anthropic.ClaudeCode", &["auth", "login"]),
+        false => (codex_exe(), "OpenAI.Codex", &["login"]),
+    };
+    let mut cmd = match exe {
+        Some(exe) => {
+            let mut c = Command::new(exe);
+            c.args(login);
+            c
+        }
+        None => {
+            let mut c = Command::new("winget");
+            c.args(["install", "--exact", "--source", "winget", "--id", id]);
+            c
+        }
+    };
+    let done = on_plan(&mut cmd).creation_flags(NEW_WINDOW).spawn();
+    done.map(|_| ()).map_err(|e| {
+        format!("Could not start it ({e}). Install Claude Code or Codex from its own website, then come back.")
+    })
+}
+// A program that Windows' catalog installed. A running app does not see the new
+// PATH, and without developer mode there is only the package's own folder.
+fn from_winget(id: &str, name: &str) -> Option<PathBuf> {
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\WinGet");
+    let link = base.join("Links").join(format!("{name}.exe"));
+    if link.is_file() {
+        return Some(link);
+    }
+    let folders = std::fs::read_dir(base.join("Packages")).ok()?.flatten();
+    let starts = |p: &Path, s: &str| {
+        p.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with(s))
+    };
+    let folder = folders.map(|f| f.path()).find(|p| starts(p, id))?;
+    let files = std::fs::read_dir(folder).ok()?.flatten().map(|f| f.path());
+    let mut files = files.filter(|p| starts(p, name) && p.extension().is_some_and(|e| e == "exe"));
+    // Codex comes with helpers whose names only add to its own.
+    let first = files.next()?;
+    Some(files.fold(first, |a, b| {
+        if b.as_os_str().len() < a.as_os_str().len() {
+            b
+        } else {
+            a
+        }
+    }))
 }
 
 /// Setup text for tools that read an "mcpServers" block.
@@ -590,6 +658,8 @@ pub struct Hands {
     // The actions of this task that worked, and what the model wants remembered.
     trail: Vec<Value>,
     notes: Vec<String>,
+    // The next action is the first one after a look at the screen.
+    looked: bool,
     // The last thing clicked, in words.
     named: std::cell::RefCell<String>,
     failed: bool,
@@ -610,6 +680,7 @@ impl Hands {
     }
     fn look(&mut self, sees: bool) -> String {
         self.front = desktop::front();
+        self.looked = true;
         let (title, _, others) = desktop::windows();
         let mut text = format!("Active window: {title}\n");
         if !others.is_empty() {
@@ -733,6 +804,10 @@ impl Hands {
             }
             "wait" => {
                 let ms = a["ms"].as_u64().unwrap_or(500).min(10_000);
+                // Opening has already waited for the window to be ready.
+                if ms <= 1500 && self.trail.last().is_some_and(|l| l["do"] == "open") {
+                    return Ok(String::new());
+                }
                 let end = Instant::now() + Duration::from_millis(ms);
                 while Instant::now() < end && !stop.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(20));
@@ -839,7 +914,13 @@ impl Hands {
         }
         let result = self.act(a, run.stop);
         match &result {
-            Ok(_) => self.trail.push(self.lesson(a, risk.is_some())),
+            Ok(_) => {
+                let mut step = self.lesson(a, risk.is_some());
+                if std::mem::take(&mut self.looked) {
+                    step["looked"] = true.into();
+                }
+                self.trail.push(step);
+            }
             Err(_) => self.failed = true,
         }
         result
@@ -866,9 +947,35 @@ impl Hands {
         }
         a
     }
+    // A click that was learned by name, aimed at where that control is now.
+    fn find(&mut self, a: &Value, name: &str, stop: &AtomicBool) -> Result<Value, String> {
+        let begun = Instant::now();
+        while begun.elapsed() < Duration::from_millis(1500) && !stop.load(Ordering::Relaxed) {
+            self.front = desktop::front();
+            self.elements = desktop::elements(300);
+            let mut same = (0..self.elements.len()).filter(|&i| self.elements[i].name == name);
+            // Two of the same name could be a mistake.
+            if let (Some(id), None) = (same.next(), same.next()) {
+                let mut a = a.clone();
+                a["id"] = id.into();
+                return Ok(a);
+            }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        Err(format!("{name:?} is not on the screen."))
+    }
     // Repeat steps that need no model. They pass the same checks as any other.
     fn repeat(&mut self, steps: &[Value], run: &mut Run) -> Result<(), String> {
         for (i, a) in steps.iter().enumerate() {
+            // The screen had to be ready here the first time too.
+            if i > 0 && a["looked"] == true {
+                desktop::settle(Duration::from_millis(600));
+            }
+            if let Some(name) = a["on"].as_str() {
+                let a = self.find(a, name, run.stop)?;
+                self.perform(&a, run)?;
+                continue;
+            }
             if a["do"] == "open" && i + 1 == steps.len() {
                 (run.send)(Event::Step(Step {
                     tool: "open".into(),
@@ -975,6 +1082,11 @@ fn repeatable(task: &str, steps: &[Value]) -> bool {
         a["asked"].is_null()
             && match a["do"].as_str().unwrap_or("") {
                 "open" | "focus" | "key" => true,
+                // Found again by its name. A long one is content that changes.
+                "click" => {
+                    let name = a["on"].as_str().unwrap_or("");
+                    !name.is_empty() && name.len() < 40 && !name.contains(|c: char| c.is_numeric())
+                }
                 // Something the user did not say may be out of date next time.
                 "type" => {
                     let text = a["text"].as_str().unwrap_or("").trim().to_lowercase();
@@ -1031,8 +1143,10 @@ impl Session {
             let mut asked = false;
             while let Ok(task) = inbox.recv() {
                 desktop::clear();
+                let begun = Instant::now();
                 let first = words(&task).first().cloned().unwrap_or_default();
-                if ["no", "wrong", "undo"].contains(&&*first) {
+                let wrong = ["no", "wrong", "undo", "not"].contains(&&*first);
+                if wrong {
                     learned.lock().unwrap().forget(&before);
                 }
                 let told = std::cell::RefCell::new(Vec::<String>::new());
@@ -1073,21 +1187,26 @@ impl Session {
                 };
                 let known = match asked {
                     true => None,
-                    false => quick(&task).or_else(|| learned.lock().unwrap().instant(&task, local)),
+                    false => quick(&task)
+                        .map(|steps| (task.clone(), steps))
+                        .or_else(|| learned.lock().unwrap().instant(&task)),
                 };
-                if let Some(steps) = known {
+                if let Some((skill, steps)) = known {
                     desktop::watch(true);
                     desktop::step_back();
                     let done = hands.repeat(&steps, &mut run);
                     desktop::watch(false);
                     if done.is_ok() {
                         aside.push_str(&format!("(Already done for the user: {task})\n"));
-                        before = task;
+                        let ms = begun.elapsed().as_millis() as u64;
+                        learned.lock().unwrap().used(&skill, ms);
+                        before = skill;
                         send(END);
                         continue;
                     }
                     // Something has changed since, so think about it.
-                    learned.lock().unwrap().forget(&task);
+                    learned.lock().unwrap().forget(&skill);
+                    aside.push_str("(Some of this was just done already. Look first.)\n");
                 }
                 let mut b = match brain {
                     Ok(b) if b.alive() => b,
@@ -1121,20 +1240,28 @@ impl Session {
                 {
                     let mut l = learned.lock().unwrap();
                     for n in hands.notes.drain(..) {
-                        l.note(&n, local);
+                        l.note(&n, local, 0);
                     }
                     let steps = std::mem::take(&mut hands.trail);
                     // An answer to a question makes no sense as a task of its own.
+                    // "No, the other one" shows how the task before it should go.
+                    let name = if wrong && !before.is_empty() {
+                        &before
+                    } else {
+                        &whole
+                    };
                     if result.is_ok() && !steps.is_empty() && !asked && !waits {
-                        l.learn(Skill {
-                            instant: !hands.failed && repeatable(&whole, &steps),
+                        let skill = Skill {
+                            instant: !wrong && !hands.failed && repeatable(name, &steps),
                             steps: steps.into_iter().take(20).collect(),
-                            task: whole.clone(),
+                            task: name.clone(),
                             local,
-                        });
+                            ..Default::default()
+                        };
+                        l.learn(skill, begun.elapsed().as_millis() as u64);
                     }
                 }
-                (before, asked) = (whole, waits);
+                (before, asked) = (if wrong { before } else { whole }, waits);
                 send(match result {
                     Ok(()) => END,
                     Err(e) => {
@@ -1404,10 +1531,9 @@ mod tests {
         let task = "Open Notepad and type hello";
         assert!(repeatable(task, &[open.clone(), say("hello")]));
         assert!(!repeatable(task, &[open.clone(), say("Monday")]));
-        assert!(!repeatable(
-            task,
-            &[open.clone(), json!({"do":"click","on":"File"})]
-        ));
+        let click = |on: &str| [open.clone(), json!({"do":"click","on":on})];
+        assert!(repeatable(task, &click("File")));
+        assert!(!repeatable(task, &click("")) && !repeatable(task, &click("3 new messages")));
         assert!(!repeatable(
             task,
             &[json!({"do":"key","keys":"a","asked":true})]
