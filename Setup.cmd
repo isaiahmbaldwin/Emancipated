@@ -23,6 +23,6 @@ if not %RESULT%==0 (
   exit /b %RESULT%
 )
 echo  Done. Emancipated opens now, and is in the Start menu and on the desktop.
-start "" "%LOCALAPPDATA%\Programs\Emancipated\Emancipated.exe"
+start "" "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Emancipated.lnk"
 "%SystemRoot%\System32\timeout.exe" /t 5 >nul
 exit /b 0

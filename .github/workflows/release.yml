@@ -38,6 +38,14 @@ jobs:
           # One file to double-click: the setup program with the package at its end.
           cmd /c copy /b target\release\emancipated-setup.exe+Emancipated.zip Emancipated-Setup.exe
           tar.exe -tf Emancipated-Setup.exe | Select-String 'Setup.cmd' -Quiet | ForEach-Object { if (!$_) { throw 'The setup file is not readable' } }
+      # A clean PC, as a new user has: the app only, then a check that it starts.
+      - name: Install it like a new user
+        shell: cmd
+        run: |
+          echo C| Emancipated-Setup.exe
+          "%LOCALAPPDATA%\Programs\Emancipated\emancipated-cli.exe" --help || exit /b 1
+          if not exist "%LOCALAPPDATA%\Programs\Emancipated\Emancipated.exe" exit /b 1
+          if exist "%LOCALAPPDATA%\Programs\Emancipated-setup" exit /b 1
       - uses: actions/upload-artifact@v4
         with:
           name: Emancipated
