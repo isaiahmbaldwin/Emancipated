@@ -17,6 +17,10 @@ path = "src/main.rs"
 name = "emancipated-cli"
 path = "src/cli.rs"
 
+[[bin]]
+name = "emancipated-setup"
+path = "src/setup.rs"
+
 [dependencies]
 eframe = { version = "0.33.3", default-features = false, features = ["default_fonts","glow"] }
 serde = { version = "1", features = ["derive"] }

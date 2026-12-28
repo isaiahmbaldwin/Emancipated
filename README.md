@@ -6,8 +6,8 @@ A private AI app for Windows. Chat, talk on a call, dictate, and let an AI work 
 
 You need 64-bit Windows 11 with current updates. An NVIDIA card with 8 GB of memory is recommended. Without one, models run on the processor and are much slower.
 
-1. Download `Emancipated.zip` from [Releases](https://github.com/isaiahmbaldwin/Emancipated/releases) and choose **Extract All**.
-2. Double-click **Setup.cmd** and choose what to install:
+1. Download `Emancipated-Setup.exe` from [Releases](https://github.com/isaiahmbaldwin/Emancipated/releases) and double-click it. If Windows says it protected your PC, choose **More info**, then **Run anyway**.
+2. Press a letter to choose what to install:
 
 | Choice | Includes | Download | Free space needed |
 | --- | --- | ---: | ---: |
@@ -15,17 +15,19 @@ You need 64-bit Windows 11 with current updates. An NVIDIA card with 8 GB of mem
 | B | Qwen3 8B and the voices | about 7 GB | 9 GB |
 | C | The app only. Add models inside it later | about 1.5 GB | 3 GB |
 
-3. Open **Emancipated** from the Start menu. You can then delete the extracted folder.
+3. The app opens by itself and shows **Connect your AI**. Press **Install** and then **Sign in** next to Claude or ChatGPT to use a plan you have, or close it and use the local models. It is in **Settings** later.
+
+If you would rather not run an unsigned program, `Emancipated.zip` has the same files with a readable **Setup.cmd**.
 
 If setup is interrupted, run it again and it continues. It installs for your Windows account only, in `%LOCALAPPDATA%\Programs\Emancipated`. Windows asks for administrator permission only if Microsoft's Visual C++ runtime is missing.
 
-**Is it safe?** Releases are built by [GitHub from this source](.github/workflows/release.yml). Setup gets the models and runtimes from their public sources and refuses any file whose SHA-256 does not match [assets.json](assets.json). The app is not code-signed, so Windows may say it does not recognize it. To check that a download was built here, run `gh attestation verify Emancipated.zip --repo isaiahmbaldwin/Emancipated`.
+**Is it safe?** Releases are built by [GitHub from this source](.github/workflows/release.yml). Setup gets the models and runtimes from their public sources and refuses any file whose SHA-256 does not match [assets.json](assets.json). The app is not code-signed, so Windows may say it does not recognize it. To check that a download was built here, run `gh attestation verify Emancipated-Setup.exe --repo isaiahmbaldwin/Emancipated`.
 
 ## Where models come from
 
 - **On this PC.** Each model is a GGUF file in the `models` folder of the install. Open **Settings**, then **Manage models** to install one, install all, add any other GGUF from a file or link, or right-click one to remove it.
-- **Claude and ChatGPT.** They appear in the same menu if [Claude Code](https://claude.com/claude-code) or the ChatGPT app is installed and signed in on this PC. Emancipated starts that official program, which uses your own plan and limits. It never reads your sign-in. This is for personal use of your own plan. Each company's terms apply.
-- **They are kept apart.** Local models run inside the app and contact nobody. A Claude or ChatGPT model gets only what you send to it, its own earlier answers in that chat, and tool results in Agent mode. It never gets your Memory note, Incognito chats, exchanges with local models, or what Freebird learned with a local model.
+- **Claude and ChatGPT.** **Settings**, then **Connect Claude and ChatGPT** installs and signs in to the official programs, [Claude Code](https://claude.com/claude-code) and Codex. Their models then appear in the same menu. Emancipated starts that official program, which uses your own plan and limits. It never reads your sign-in. This is for personal use of your own plan. Each company's terms apply.
+- **They are kept apart.** Local models run inside the app and contact nobody. A Claude or ChatGPT model gets only what you send to it, its own earlier answers in that chat, and tool results in Agent mode. It gets your name and what other Claude or ChatGPT chats learned about you, but never Incognito chats, exchanges with local models, or what a local model learned, unless you share that fact or note yourself.
 
 ## Use
 
@@ -45,6 +47,10 @@ Open **Emancipated** from Start. **Help** at the bottom of the sidebar explains 
 The effort slider also sets answer limits of 1,024, 2,048 or 3,072 tokens. These are upper bounds. More effort may improve complex answers but does not guarantee accuracy. Phi, Qwen2.5 and SmolLM2 use instructions and answer limits. The Qwen3 and Foundation-Sec reasoning budgets are enforced by closing the thinking section when it reaches the cap. Reasoning text is not part of saved chat history. The displayed rate counts generated tokens, including thinking, after prompt evaluation.
 
 Only one model is loaded at a time. It stays warm for three minutes after a request. The engine tries CUDA, partial offload and then CPU. Context is 8,192 tokens shared between instructions, memory, recent turns and the new response. Up to 24 turns are included. The app marks replies when older turns were omitted. Switching models within a chat includes recent conversation text.
+
+## Memory and skills
+
+After a reply, the model that answered saves lasting facts about you, such as where you live or how you like answers. Every later chat gets them, on any model. Facts from a project stay in that project. A chat with a local model is only read by a local model, and its facts stay with local models. Freebird also saves the steps of each task it finishes. It repeats simple ones without waiting for a model, also with other words to type or search. **Settings**, then **Memory and skills** lists every fact and skill to change, share or delete, turns learning off, and has **Clear all my data**. Everything is encrypted for your Windows account on this PC.
 
 ## Projects
 

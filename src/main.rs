@@ -1248,7 +1248,7 @@ impl App {
         if busy {
             glow(&p, at, 20. + 3. * (beat * 5.).sin(), c.accent);
         }
-        bird(&p, at, 1.15, c.accent);
+        eagle(&p, at, c.accent);
         let exit = mouse(
             ui,
             "free-exit",
@@ -1565,7 +1565,7 @@ impl App {
                 fg,
             );
             if i == 1 {
-                bird(&p, row.right_center() - vec2(25., 0.), 1.05, fg);
+                eagle(&p, row.right_center() - vec2(25., 0.), fg);
             } else {
                 p.text(
                     row.right_center() - vec2(19., 0.),
@@ -3025,9 +3025,16 @@ impl App {
     fn modal(&mut self, ctx: &Context, d: Dialog) {
         let c = self.pal();
         let mut close = false;
-        let popup=Modal::new(Id::new("dialog")).frame(Frame::new().fill(c.card).stroke(Stroke::new(1.0_f32,c.ink)).inner_margin(22)).show(ctx,|ui|{
-            ui.set_width(475.);
-            let tall=(ctx.content_rect().height()-190.).min(560.);
+        // Each window its own size: one id would squeeze a list into the last question's.
+        let id = Id::new(("dialog", std::mem::discriminant(&d)));
+        let popup=Modal::new(id).frame(Frame::new().fill(c.card).stroke(Stroke::new(1.0_f32,c.ink)).inner_margin(22)).show(ctx,|ui|{
+            // Lists get the room the window has. Questions stay small.
+            let long=matches!(d,Dialog::Settings|Dialog::Models|Dialog::Memory|Dialog::Skill(_)|Dialog::Freebird|Dialog::Voices|Dialog::Help);
+            let screen=ctx.content_rect().size();
+            ui.set_width(if long{(screen.x-90.).clamp(475.,720.)}else{475.});
+            let tall=(screen.y-170.).min(860.);
+            // The scroll bar gets its own space instead of covering the cards.
+            ui.spacing_mut().scroll.floating_allocated_width=12.;
             let (name,action)=match d {Dialog::Memory=>("Memory and skills","DONE"),Dialog::Skill(_)=>("Skill","SAVE"),Dialog::Erase=>("Clear all your data?","DELETE EVERYTHING"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::Models=>("Models","DONE"),Dialog::Remove(_)=>("Remove this model?","REMOVE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Connect=>("Connect your AI","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Freebird=>("Freebird","START"),Dialog::Help=>("Guide","DONE"),Dialog::Project(0)=>("New project","CREATE"),Dialog::Project(_)=>("Project","SAVE"),Dialog::DropProject(_)=>("Delete this project?","DELETE")};
             if d==Dialog::Settings{self.inner=true;}
             let back=match d {Dialog::Install(_)|Dialog::Custom|Dialog::Remove(_)=>Some(("MODELS",Dialog::Models)),Dialog::Settings=>None,Dialog::Skill(_)=>Some(("MEMORY AND SKILLS",Dialog::Memory)),_=>self.inner.then_some(("SETTINGS",Dialog::Settings))};
@@ -3407,32 +3414,35 @@ fn cross(ui: &mut Ui, tip: &str, c: Palette) -> bool {
         .line_segment([x.right_top(), x.left_bottom()], ink);
     resp.clicked()
 }
-// Freebird's mark: a bird in flight, in blocks like the logo.
-fn bird(p: &egui::Painter, at: Pos2, size: f32, color: Color32) {
-    const ROWS: [&str; 10] = [
-        "##..........",
-        "####........",
-        ".####....##.",
-        ".#####..#.##",
-        "..########..",
-        "...#######..",
-        "#.########..",
-        "#########...",
-        "..######....",
-        "....##......",
+// Freebird's mark: an eagle's head in the line weight of the other icons.
+fn eagle(p: &egui::Painter, at: Pos2, color: Color32) {
+    // Each stroke bends toward the first point and ends at the second.
+    const HEAD: [[f32; 4]; 11] = [
+        [-9.5, -7.5, 0., -7.5],
+        [3.6, -7.4, 5., -4.6],
+        [10.2, -4.6, 8.8, 1.8],
+        [7.6, -0.8, 3.6, -0.4],
+        [2.6, 3.4, 6., 8.],
+        [6., 8., 2.6, 6.4],
+        [2.6, 6.4, 0.6, 8.6],
+        [0.6, 8.6, -2., 6.4],
+        [-2., 6.4, -4.6, 8.6],
+        [-4.6, 8.6, -6., 6.6],
+        [-6., 6.6, -8., 8.],
     ];
-    // Whole pixels, or the blocks blur.
-    let one = p.ctx().pixels_per_point().recip();
-    let k = (2. * size / one).round().max(1.) * one;
-    let corner = at - vec2(6., 5.) * k;
-    let corner = pos2(
-        (corner.x / one).round() * one,
-        (corner.y / one).round() * one,
-    );
-    for (y, row) in ROWS.iter().enumerate() {
-        for (x, _) in row.match_indices('#') {
-            let min = corner + vec2(x as f32, y as f32) * k;
-            p.rect_filled(Rect::from_min_size(min, Vec2::splat(k)), 0, color);
+    const BROW: [[f32; 4]; 2] = [[2.2, -3.2, 2.2, -3.2], [4., -3.2, 4., -3.2]];
+    let ink = Stroke::new(1.4_f32, color);
+    for (start, strokes) in [(vec2(-8., 8.), &HEAD[..]), (vec2(0.6, -4.2), &BROW[..])] {
+        let mut from = at + start;
+        for [bx, by, x, y] in strokes {
+            let (bend, to) = (at + vec2(*bx, *by), at + vec2(*x, *y));
+            // Separate lines, because one line grows spikes at the sharp tips.
+            let line = (0..=8).map(|i| {
+                let t = i as f32 / 8.;
+                from.lerp(bend, t).lerp(bend.lerp(to, t), t)
+            });
+            p.add(Shape::line(line.collect(), ink));
+            from = to;
         }
     }
 }
@@ -3768,6 +3778,88 @@ mod privacy {
         app.switch(&ctx, false, None);
         assert_eq!(chat(&mut app, 1, "Alone", "Ok."), "private note");
         drop(app);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    // Clicks through the windows by what their buttons say.
+    #[test]
+    fn edits_and_clears_what_it_learned() {
+        fn frame(app: &mut App, ctx: &Context, events: Vec<egui::Event>) -> Vec<(String, Pos2)> {
+            let input = egui::RawInput {
+                screen_rect: Some(rect(0., 0., 1170., 2400.)),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                if let Some(d) = app.dialog {
+                    app.modal(ctx, d);
+                }
+            });
+            let words = out.shapes.iter().filter_map(|s| match &s.shape {
+                Shape::Text(t) => {
+                    let mid = t.pos + t.galley.size() / 2.;
+                    Some((t.galley.text().to_string(), mid))
+                }
+                _ => None,
+            });
+            words.collect()
+        }
+        let dir = std::env::temp_dir().join(format!("emancipated-edit-{}", std::process::id()));
+        let ctx = Context::default();
+        style::setup(&ctx);
+        let (tx, _requests) = mpsc::channel::<Job>();
+        let mut app = App::with_channels(dir.clone(), tx, mpsc::channel().1);
+        app.data.learned.note("Is vegetarian", false, 0);
+        for task in ["Open Notepad", "Open Paint"] {
+            let skill = emancipated::learned::Skill {
+                task: task.into(),
+                steps: vec![serde_json::json!({"do": "open", "target": "x"}); 2],
+                ..Default::default()
+            };
+            app.data.learned.learn(skill, 900);
+        }
+        let click = |app: &mut App, label: &str| {
+            // A new window takes a few frames to find its place.
+            for _ in 0..5 {
+                frame(app, &ctx, Vec::new());
+            }
+            let words = frame(app, &ctx, Vec::new());
+            let at = words.iter().find(|w| w.0 == label);
+            let pos = at.unwrap_or_else(|| panic!("no {label} in {words:?}")).1;
+            for pressed in [true, false] {
+                let press = egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                frame(app, &ctx, vec![egui::Event::PointerMoved(pos), press]);
+            }
+        };
+        app.dialog = Some(Dialog::Settings);
+        click(&mut app, "Memory and skills");
+        assert!(app.dialog == Some(Dialog::Memory));
+        // The newest skill is listed first.
+        click(&mut app, "EDIT STEPS");
+        assert!(app.dialog == Some(Dialog::Skill(1)));
+        click(&mut app, "SAVE");
+        assert!(app.dialog == Some(Dialog::Memory));
+        click(&mut app, "ALL MODELS KNOW THIS");
+        assert!(app.data.learned.notes[0].local);
+        click(&mut app, "DELETE");
+        assert!(app.data.learned.notes.is_empty() && app.data.learned.skills.len() == 2);
+        click(&mut app, "DELETE");
+        assert_eq!(app.data.learned.skills[0].task, "Open Notepad");
+        assert_eq!(app.data.learned.skills.len(), 1);
+        click(&mut app, "‹ SETTINGS");
+        assert!(app.dialog == Some(Dialog::Settings));
+        click(&mut app, "Memory and skills");
+        click(&mut app, "CLEAR ALL MY DATA");
+        click(&mut app, "CANCEL");
+        assert_eq!(app.data.learned.skills.len(), 1);
+        app.dialog = Some(Dialog::Memory);
+        click(&mut app, "CLEAR ALL MY DATA");
+        click(&mut app, "DELETE EVERYTHING");
+        assert!(app.data.learned.skills.is_empty() && app.dialog.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
     #[test]

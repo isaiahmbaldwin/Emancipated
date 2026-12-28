@@ -35,10 +35,15 @@ jobs:
             Get-ChildItem (Split-Path $_.manifest_path) -File | Where-Object Name -match '^(LICEN[SC]E|COPYING|NOTICE)' | Get-Content
           } | Set-Content Emancipated/THIRD-PARTY-LICENSES.txt
           Compress-Archive Emancipated Emancipated.zip
+          # One file to double-click: the setup program with the package at its end.
+          cmd /c copy /b target\release\emancipated-setup.exe+Emancipated.zip Emancipated-Setup.exe
+          tar.exe -tf Emancipated-Setup.exe | Select-String 'Setup.cmd' -Quiet | ForEach-Object { if (!$_) { throw 'The setup file is not readable' } }
       - uses: actions/upload-artifact@v4
         with:
           name: Emancipated
-          path: Emancipated.zip
+          path: |
+            Emancipated-Setup.exe
+            Emancipated.zip
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
@@ -55,7 +60,7 @@ jobs:
       - uses: actions/attest-build-provenance@v2
         if: ${{ !github.event.repository.private }}
         with:
-          subject-path: Emancipated.zip
-      - run: gh release create "$GITHUB_REF_NAME" Emancipated.zip --draft --generate-notes --repo "$GITHUB_REPOSITORY"
+          subject-path: Emancipated*
+      - run: gh release create "$GITHUB_REF_NAME" Emancipated-Setup.exe Emancipated.zip --draft --generate-notes --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

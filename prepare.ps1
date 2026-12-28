@@ -56,6 +56,9 @@ foreach ($file in 'include/llama.h','ggml/include/ggml.h','ggml/include/ggml-cpu
 foreach ($asset in $assets) {
     $path=$asset.Name
     $hash=$asset.Value
+    # An update uses the models that are already installed.
+    $have=Join-Path $env:LOCALAPPDATA "Programs\Emancipated\$path"
+    if ($path -match '\.(gguf|bin)$' -and (Test-Path $have) -and !(Test-Path $path)) { try { [void](New-Item -ItemType HardLink -Path $path -Target $have) } catch { Copy-Item -LiteralPath $have -Destination $path } }
     if ($path -eq 'models/ggml-base.en.bin') {
         if ($Models -ne 'none') {Get-VerifiedFile $path $hash 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en.bin'}
     } elseif ($path.StartsWith('models/')) {
@@ -76,7 +79,7 @@ foreach ($asset in $assets) {
     } elseif (!$ModelsOnly -and (Get-FileHash -LiteralPath $path).Hash -ne $hash) {throw "Invalid asset $path"}
 }
 # The voices for calls, unpacked the way the app does it.
-if ($Models -ne 'none' -and !(Test-Path 'models\kokoro\model.onnx')) {
+if ($Models -ne 'none' -and !(Test-Path 'models\kokoro\model.onnx') -and !(Test-Path "$env:LOCALAPPDATA\Programs\Emancipated\models\kokoro\model.onnx")) {
     Get-VerifiedFile 'packages\kokoro.tar.bz2' '554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c' 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2'
     [void](New-Item -Force -ItemType Directory 'models\kokoro.part')
     & "$env:SystemRoot\System32\tar.exe" --strip-components 1 --exclude '*-zh.*' --exclude '*/dict' --exclude '*/espeak-ng-data' -xf 'packages\kokoro.tar.bz2' -C 'models\kokoro.part'
