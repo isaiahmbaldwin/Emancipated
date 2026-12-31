@@ -183,7 +183,7 @@ pub fn apply_theme(ctx: &Context, light: bool, accent: Color32) {
     }
     w.hovered.bg_stroke = Stroke::new(1.0_f32, c.accent);
     w.hovered.weak_bg_fill = c.soft;
-    s.spacing.button_padding = vec2(14., 9.);
+    s.spacing.button_padding = vec2(13., 8.);
     s.spacing.item_spacing = vec2(8., 8.);
     s.text_styles
         .insert(TextStyle::Body, FontId::proportional(15.));
@@ -317,11 +317,11 @@ pub fn message(ui: &mut Ui, s: &str, c: Palette) {
                         let font_id = if mono {
                             FontId::monospace(15.)
                         } else if heading {
-                            title(19.)
+                            title(18.)
                         } else if b % 2 == 1 {
-                            title(15.5)
+                            ui_font(15.)
                         } else {
-                            FontId::proportional(16.5)
+                            FontId::proportional(15.5)
                         };
                         job.append(
                             frag,

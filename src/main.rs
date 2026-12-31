@@ -1654,7 +1654,7 @@ impl App {
         .into_iter()
         .enumerate()
         {
-            let row = rect(x + 9., y + 63. + i as f32 * 41., w - 18., 38.);
+            let row = rect(x + 9., y + 63. + i as f32 * 40., w - 18., 36.);
             let hit = mouse(ui, ("nav", i), row);
             let disabled = i == 2 && (private || self.studio.is_some())
                 || self.studio.as_ref().is_some_and(|s| s.busy());
@@ -1696,7 +1696,7 @@ impl App {
                 row.left_center() + vec2(36., 0.),
                 Align2::LEFT_CENTER,
                 name,
-                ui_font(15.),
+                ui_font(14.),
                 color,
             );
             if i < 2 && w >= 230. {
@@ -1759,7 +1759,7 @@ impl App {
             settings.left_center() + vec2(36., 0.),
             Align2::LEFT_CENTER,
             "Settings",
-            ui_font(15.),
+            ui_font(14.),
             ink,
         );
         if hit.clicked() {
@@ -2089,7 +2089,7 @@ impl App {
         // CHAT | AGENT, saved per chat.
         let agent = self.agent_mode();
         let p = ui.painter().clone();
-        let track = Rect::from_center_size(r.center() - vec2(24., 0.), vec2(158., 38.));
+        let track = Rect::from_center_size(r.center() + vec2(22., 0.), vec2(148., 36.));
         let mut mode = usize::from(agent);
         segments(
             ui,
@@ -2104,7 +2104,7 @@ impl App {
             self.set_agent(mode == 1);
         }
         let on = self.voice.is_some();
-        let call = Rect::from_center_size(pos2(track.right() + 29., r.center().y), vec2(38., 38.));
+        let call = Rect::from_center_size(pos2(track.left() - 27., r.center().y), vec2(38., 38.));
         let resp = mouse(ui, "voice", call).on_hover_text(if on {
             "Hang up"
         } else {
@@ -2256,7 +2256,7 @@ impl App {
                         .desired_width(f32::INFINITY)
                         .desired_rows(2)
                         .char_limit(24000)
-                        .font(FontId::proportional(16.))
+                        .font(FontId::proportional(15.5))
                         .hint_text(text(hint, 14.5, c.dim))
                         .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
                 );
@@ -2615,7 +2615,7 @@ impl App {
                                 .show(ui, |ui| {
                                     ui.set_max_width(r.width() * 0.74);
                                     ui.add(
-                                        Label::new(text(&t.user, 16., c.ink))
+                                        Label::new(text(&t.user, 15.5, c.ink))
                                             .wrap()
                                             .selectable(true),
                                     );
@@ -2708,7 +2708,7 @@ impl App {
         let w = (r.width() - 64.).min(798.);
         let x = r.center().x;
         let left = x - w / 2.;
-        let top = r.top() + if r.height() < 700. { 24. } else { 40. };
+        let top = r.top() + if r.height() < 700. { 22. } else { 32. };
         self.bar(ui, rect(left, top, w, 38.));
         let private = self.private.is_some();
         let accent = c.accent;
@@ -2716,7 +2716,7 @@ impl App {
         let h = if self.input.len() > 100 || self.input.lines().count() > 2 {
             172.
         } else {
-            116.
+            112.
         };
         let y = if home {
             (r.top() + r.height() * 0.463).min(r.bottom() - h - 160.)
@@ -2724,7 +2724,7 @@ impl App {
             r.bottom() - h - 50.
         };
         if home {
-            let size = (w / 10.8).min(48.);
+            let size = (w / 11.5).min(42.);
             let name = self.project().map(|p| brief(&p.name, 24));
             let (heading, tail) = match &name {
                 _ if private => ("Incognito ", "chat"),
@@ -2749,7 +2749,7 @@ impl App {
             if title_rect.top() > top + 119. {
                 let center = pos2(x, title_rect.top() - 42.);
                 glow(&p, center, 78., accent);
-                logo(&p, center, 40., accent);
+                logo(&p, center, 36., accent);
             }
             p.galley(title_rect.min, line, c.ink);
         } else {
@@ -3340,13 +3340,13 @@ impl App {
             ui.allocate_ui_with_layout(vec2(145.,height),Layout::top_down(Align::Min),|ui|{
                ui.spacing_mut().item_spacing.y=4.;
                for (tab,(label,icon)) in [("General",Glyph::Settings),("Models",Glyph::Model),("Agent",Glyph::Agent),("Voice",Glyph::Mic),("Privacy",Glyph::Shield),("Help",Glyph::Help)].into_iter().enumerate(){
-                let (r,hit)=ui.allocate_exact_size(vec2(142.,38.),Sense::click());
+                let (r,hit)=ui.allocate_exact_size(vec2(142.,36.),Sense::click());
                 hit.widget_info(||WidgetInfo::labeled(WidgetType::Button,true,label));
                 let selected=self.settings_tab==tab;
                 if selected||hit.hovered()||hit.has_focus(){ui.painter().rect_filled(r,7,if selected{c.pick.gamma_multiply(0.14)}else{c.soft});}
                 let color=if selected||hit.has_focus(){c.accent}else{c.ink};
                 glyph(ui.painter(),r.left_center()+vec2(19.,0.),icon,color);
-                ui.painter().text(r.left_center()+vec2(38.,0.),Align2::LEFT_CENTER,label,ui_font(15.),color);
+                ui.painter().text(r.left_center()+vec2(38.,0.),Align2::LEFT_CENTER,label,ui_font(14.),color);
                 if hit.on_hover_cursor(CursorIcon::PointingHand).clicked(){self.settings_tab=tab;}
                }
             });
@@ -3358,7 +3358,7 @@ impl App {
                 ui.label(text("Appearance",14.,c.accent).font(ui_font(14.)));
                 let mut mode=if self.data.follow_system{2}else{usize::from(self.data.light)};
                 let before=mode;
-                let (track,_)=ui.allocate_exact_size(vec2(258.,38.),Sense::hover());
+                let (track,_)=ui.allocate_exact_size(vec2(246.,36.),Sense::hover());
                 segments(ui,"appearance",track,&["Dark","Light","System"],&mut mode,true,c);
                 if before!=mode{
                     self.data.follow_system=mode==2;
@@ -3451,7 +3451,7 @@ self.connections(ui,c);}
             let back=match d {Dialog::Install(_)|Dialog::Custom|Dialog::Remove(_)=>Some(("Models",Dialog::Models)),Dialog::Settings=>None,Dialog::Skill(_)=>Some(("MEMORY AND SKILLS",Dialog::Memory)),_=>self.inner.then_some(("Settings",Dialog::Settings))};
             if let Some((label,to))=back && ui.add(Button::new(text(format!("‹ {label}"),12.,c.accent).font(ui_font(12.))).frame(false)).on_hover_cursor(CursorIcon::PointingHand).clicked(){self.dialog=Some(to);}
             ui.horizontal(|ui|{
-                ui.label(RichText::new(name).font(title(22.)));
+                ui.label(RichText::new(name).font(title(21.)));
                 ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
                     close=cross(ui,"Close",c);
                 });
@@ -3708,7 +3708,7 @@ fn brief(s: &str, n: usize) -> String {
 }
 // One line of the sidebar's list, and the title above a group of them.
 fn list_row(ui: &mut Ui, w: f32, inset: f32, name: &str, on: bool, c: Palette) -> Response {
-    let (row, response) = ui.allocate_exact_size(vec2(w, 38.), Sense::click());
+    let (row, response) = ui.allocate_exact_size(vec2(w, 36.), Sense::click());
     if on || response.hovered() || response.has_focus() {
         let band = row.shrink2(vec2(8., 2.));
         ui.painter()
@@ -3721,9 +3721,9 @@ fn list_row(ui: &mut Ui, w: f32, inset: f32, name: &str, on: bool, c: Palette) -
             Align2::LEFT_CENTER,
             name,
             if on {
-                ui_font(15.)
+                ui_font(14.)
             } else {
-                FontId::proportional(15.)
+                FontId::proportional(14.)
             },
             c.ink,
         );
@@ -3819,7 +3819,7 @@ fn round_action(p: &Painter, hit: &Response, icon: Glyph, active: bool, c: Palet
     let center = hit.rect.center();
     p.circle_filled(
         center,
-        19.,
+        17.,
         if active {
             c.pick
         } else if hit.hovered() {
@@ -3829,7 +3829,7 @@ fn round_action(p: &Painter, hit: &Response, icon: Glyph, active: bool, c: Palet
         },
     );
     if hit.has_focus() {
-        p.circle_stroke(center, 18., Stroke::new(1.5_f32, c.accent));
+        p.circle_stroke(center, 17., Stroke::new(1.5_f32, c.accent));
     }
     glyph(
         p,
@@ -3925,7 +3925,7 @@ fn segments(
             hit.rect.center(),
             Align2::CENTER_CENTER,
             label,
-            ui_font(15.),
+            ui_font(14.),
             color,
         );
         if !covered && hit.rect.intersects(thumb) {
@@ -3933,7 +3933,7 @@ fn segments(
                 hit.rect.center(),
                 Align2::CENTER_CENTER,
                 label,
-                ui_font(15.),
+                ui_font(14.),
                 Color32::BLACK,
             );
         }
@@ -4180,7 +4180,7 @@ impl eframe::App for App {
                 } else if r.width() < 960. {
                     210.
                 } else {
-                    248.
+                    238.
                 };
                 let sidebar = rect(r.left(), r.top(), width, r.height());
                 if self.collapsed {
