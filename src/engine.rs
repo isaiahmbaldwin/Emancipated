@@ -287,9 +287,15 @@ pub fn worker(
                 continue;
             }
             if let Some(mut d) = job.direct {
+                // Wake the answer card on first text instead of waiting for the next UI poll.
+                let mut waiting_for_text = !job.keep;
                 let whole = match &mut engine {
                     Ok(e) => e.think(&job.spec, &d.system, &mut d.msgs, &job.stop, &mut |s| {
                         let _ = d.out.send(Ok(s.into()));
+                        if waiting_for_text && !s.trim().is_empty() {
+                            waiting_for_text = false;
+                            ctx.request_repaint();
+                        }
                     }),
                     Err(e) => Err(e.clone()),
                 };

@@ -145,6 +145,7 @@ impl Voice {
         let whisper = models.join(crate::catalog::SPEECH_FILE);
         let kokoro = models.join(crate::catalog::VOICE_DIR);
         std::thread::spawn(move || {
+            let repaint = wake.clone();
             let send = move |e| {
                 let _ = out.send(e);
                 wake();
@@ -164,7 +165,7 @@ impl Voice {
                 (!matches!(mode, Mode::Dictate | Mode::Freebird | Mode::Conversation))
                     .then_some(kokoro),
             );
-            if let Err(e) = session(mode, cmds, &status, hear, maker, send.clone()) {
+            if let Err(e) = session(mode, cmds, &status, hear, maker, send.clone(), repaint) {
                 send(Event::Error(e));
             }
         });
@@ -225,6 +226,7 @@ fn session(
     hear: Hear,
     maker: Maker,
     send: impl Fn(Event) + Send + Clone + 'static,
+    repaint: impl Fn(),
 ) -> Result<(), String> {
     let mut player = Player::open()?;
     let mut mic = if mode == Mode::SpeakOnly {
@@ -486,7 +488,11 @@ fn session(
         shared
             .level
             .store((loud / 6.).min(1000.) as u32, Ordering::Relaxed);
-        shared.state.store(now as u8, Ordering::Relaxed);
+        let previous = shared.state.swap(now as u8, Ordering::Relaxed);
+        if previous != now as u8 && matches!(mode, Mode::Freebird | Mode::Conversation) {
+            // Signal transitions immediately without waking the UI on each audio packet.
+            repaint();
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
 }

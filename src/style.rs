@@ -173,8 +173,8 @@ pub fn apply_theme(ctx: &Context, light: bool, accent: Color32) {
         ..Default::default()
     };
     let v = &mut s.visuals;
-    v.window_corner_radius = CornerRadius::same(6);
-    v.menu_corner_radius = CornerRadius::same(12);
+    v.window_corner_radius = CornerRadius::same(16);
+    v.menu_corner_radius = CornerRadius::same(14);
     v.panel_fill = c.page;
     v.window_fill = c.card;
     v.extreme_bg_color = c.page;
@@ -262,13 +262,15 @@ pub fn option(ui: &mut Ui, on: bool, name: &str, detail: &str, c: Palette) -> bo
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 3.;
             let color = if on { c.accent } else { c.ink };
-            ui.add(Label::new(RichText::new(name).font(title(15.)).color(color)).selectable(false));
+            ui.add(Label::new(RichText::new(name).font(ui_font(15.)).color(color)).selectable(false));
             ui.add(Label::new(text(detail, 14., c.dim)).selectable(false));
         });
-    out.response
-        .interact(Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .clicked()
+    let hit = out.response.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    hit.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, on, name));
+    if hit.hovered() || hit.has_focus() {
+        ui.painter().rect_stroke(hit.rect, 13, Stroke::new(1.0_f32, if hit.has_focus() { c.accent } else { c.dim }), StrokeKind::Inside);
+    }
+    hit.clicked()
 }
 /// A box to type in, with a quiet hint and room around the text.
 pub fn field<'a>(value: &'a mut String, hint: &str, rows: usize, c: Palette) -> TextEdit<'a> {

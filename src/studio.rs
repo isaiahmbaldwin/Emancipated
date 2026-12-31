@@ -437,8 +437,11 @@ impl Studio {
                 ));
             });
         });
-        ui.label(text("Local previews only. Leaving Studio clears the session. OS and driver logs, existing files and exports are outside this protection.",13.,c.dim));
-        ui.add_space(6.);
+        ui.label(text("Previews stay on this PC. Export before leaving Studio to keep a result.", 14., c.dim));
+        if self.private {
+            ui.label(text("Incognito clears the session on exit. Existing files, exports and OS or driver logs are outside its control.", 13., c.dim));
+        }
+        ui.add_space(12.);
         let prev = self.index;
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -527,7 +530,7 @@ impl Studio {
                 });
         }
         if !installed {
-            ui.label("Optional CUDA runtime · 3.6 GB download · allow 16 GiB free during setup. Downloads verified Python and PyTorch packages into your local profile.");
+            ui.label("Optional CUDA runtime · 3.6 GB download · 16 GiB free for setup. Verified Python and PyTorch packages stay in your local profile.");
         } else {
             ui.label(text(
                 format!("Free VRAM {fit}   ·   requires {needed} MiB   ·   NVIDIA CUDA"),

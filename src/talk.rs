@@ -46,7 +46,8 @@ impl App {
     pub(super) fn hands_free_setting(&mut self, ui: &mut Ui, c: Palette) {
         let current = self.voice_model();
         ui.horizontal_wrapped(|ui| {
-            ui.label("Hands-free chat · local model");
+            ui.spacing_mut().interact_size.y = 36.;
+            ui.label("Local answer model");
             ComboBox::from_id_salt("handsfree-local")
                 .selected_text(current.map_or("Choose model".to_string(), |i| {
                     self.model_name(i).to_string()
@@ -85,9 +86,13 @@ impl App {
                 self.store();
             }
         });
-        ui.label(text(if available{
-            "When enabled, opening Freebird starts the mic. Local Whisper sends phrases only to this model. No desktop actions or screen sharing. Nearby speech can trigger replies. Tap the mic to mute."
-        }else{"For hands-free chat, choose a local model and set up speech in Settings → Voice."},13.,c.dim));
+        ui.label(text(if available {
+            "Open Freebird to start listening after opting in. Whisper transcribes locally. Nearby speech can trigger replies. Tap the mic to stop. No screen sharing or desktop actions."
+        } else if !self.catalog.speech_ready() || !Voice::installed(&self.root) {
+            "Set up calls from a regular chat to install local speech files first."
+        } else {
+            "Choose a local model above to enable hands-free chat. Desktop mode keeps its own model."
+        }, 13., c.dim));
     }
     pub(super) fn send_talk(&mut self, question: &str) {
         let Some(index) = self.voice_model() else {
@@ -209,6 +214,32 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn opt_in_cannot_start_in_private_chat_or_rewrite_permissions() {
+        let ctx = Context::default();
+        let (tx, jobs) = mpsc::channel();
+        let mut app = App::with_channels(
+            std::env::temp_dir().join("voice-isolation-fixture"), tx, mpsc::channel().1,
+        );
+        app.data.free_voice = true;
+        app.catalog.ready[4] = true;
+        app.data.voice_chat_file = Some(app.spec(4).file);
+        app.data.vocabulary = "brayve | Brave | brave".into();
+        app.data.auto = false;
+        app.switch(&ctx, true, None);
+        app.open_freebird(&ctx);
+        app.begin_freebird(&ctx);
+        assert!(app.free.is_none() && app.mic.is_none() && jobs.try_recv().is_err());
+        assert!(!app.data.auto && app.data.free_voice);
+        let phrase = "Please open Brayve.";
+        assert_eq!(voice::correct(phrase, &app.data.vocabulary, false), "Please open Brave.");
+        assert!(voice::app_proposal(phrase, false).is_none());
+        app.switch(&ctx, false, None);
+        app.data.vocabulary.clear();
+        assert_eq!(voice::correct(phrase, &app.data.vocabulary, false), phrase);
+        assert!(!app.data.auto && app.free.is_none() && app.mic.is_none());
+    }
+
     #[test]
     fn desktop_picker_preserves_provider_across_voice_chat() {
         let ctx = Context::default();
