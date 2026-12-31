@@ -141,10 +141,10 @@ impl App {
                     13.,
                     c.accent,
                 ));
-                if ui.button("PAUSE").clicked() {
+                if ui.button("Pause").clicked() {
                     read.pause();
                 }
-                if ui.button("STOP").clicked() {
+                if ui.button("Stop").clicked() {
                     read.pause();
                     read.selected = None;
                     read.answer.clear();
@@ -171,7 +171,7 @@ impl App {
                         && !snapshot.is_empty()
                         && read.result.is_none()
                         && !state.stop.load(Ordering::Relaxed),
-                    Button::new(format!("ASK LOCAL · {label}")),
+                    Button::new(format!("Ask local · {label}")),
                 )
                 .clicked()
             {
@@ -197,21 +197,21 @@ impl App {
             ui.label(&read.notice);
             if let Some(t) = &read.selected {
                 ui.label(&t.2);
-                if ui.button("RESUME").clicked() {
+                if ui.button("Resume").clicked() {
                     read.start(owner);
                 }
-                if ui.button("CHANGE WINDOW").clicked() {
+                if ui.button("Change window").clicked() {
                     read.selected = None;
                     read.answer.clear();
                 }
             } else {
-                if ui.button("LIST WINDOWS").clicked() {
+                if ui.button("List windows").clicked() {
                     read.refresh();
                 }
                 let mut pick = None;
                 ScrollArea::vertical().max_height(170.).show(ui, |ui| {
                     for t in &read.targets {
-                        if ui.button(format!("START  ·  {}", t.2)).clicked() {
+                        if ui.button(format!("Start  ·  {}", t.2)).clicked() {
                             pick = Some(t.clone());
                         }
                     }

@@ -1333,7 +1333,7 @@ impl App {
         if busy {
             glow(&p, at, 20. + 3. * (beat * 5.).sin(), c.accent);
         }
-        p.text(at, Align2::CENTER_CENTER, "AI", mono(13.), c.accent);
+        p.text(at, Align2::CENTER_CENTER, "AI", ui_font(13.), c.accent);
         let exit = mouse(
             ui,
             "free-exit",
@@ -1348,7 +1348,7 @@ impl App {
         if asking {
             // The question itself is on the screen, just below.
             let mut x = r.left() + 48.;
-            for (label, w, value) in [("ALLOW", 70., Approval::Yes), ("DENY", 64., Approval::No)] {
+            for (label, w, value) in [("Allow", 70., Approval::Yes), ("Deny", 64., Approval::No)] {
                 if control(ui, label, rect(x, y - 15., w, 30.), label, c).clicked() {
                     let free = self.free.as_mut().unwrap();
                     free.session.answer(value);
@@ -1396,8 +1396,8 @@ impl App {
             p.text(
                 go.center(),
                 Align2::CENTER_CENTER,
-                if stop { "STOP" } else { "GO" },
-                mono(12.),
+                if stop { "Stop" } else { "Go" },
+                ui_font(12.),
                 Color32::BLACK,
             );
             if stop && hit.clicked() {
@@ -1421,7 +1421,7 @@ impl App {
     }
     // Register the MCP server with the tools that have a command for it.
     fn connections(&mut self, ui: &mut Ui, c: Palette) {
-        ui.label(text("OTHER AI TOOLS", 12., c.accent).font(mono(12.)));
+        ui.label(text("Other AI tools", 12., c.accent).font(ui_font(12.)));
         ui.label(text("Let Claude Code, ChatGPT and other tools on this PC use your local models, see your screen and run Freebird tasks through MCP. Risky actions still ask you first.",13.,c.dim));
         let server = self.root.join("emancipated-cli.exe");
         ui.horizontal(|ui| {
@@ -1453,13 +1453,13 @@ impl App {
         }
     }
     fn freebird_setup(&mut self, ui: &mut Ui, c: Palette) {
-        if ui.button("WINDOW READER  /  LOCAL ONLY").clicked() {
+        if ui.button("Window reader  ·  Local only").clicked() {
             self.dialog = Some(Dialog::Reader);
         }
         ui.label(text("Separate agent session below. Start authorizes the selected provider for this session only.",13.,c.dim));
         ui.label(text("Freebird works in your real apps for you: it sees the screen and uses the mouse, keyboard, files and commands. It asks before it sends, deletes, buys, installs or runs anything.",14.,c.dim));
         ui.label(text("With Claude or ChatGPT, pictures of your screen and the text of your requests go to that company under your own account. Close anything you do not want seen. Local models send nothing.",13.,c.dim));
-        ui.label(text("WHAT RUNS IT", 12., c.accent).font(mono(12.)));
+        ui.label(text("Choose a model", 12., c.accent).font(ui_font(12.)));
         for (i, b) in CLOUD.iter().enumerate() {
             let ready = self.model_ready(PLAN + i);
             let detail = if ready { b.detail } else { missing(b.claude) };
@@ -1582,10 +1582,10 @@ impl App {
             pos2(x + 50., y + 30.),
             Align2::LEFT_CENTER,
             "EMANCIPATED",
-            mono(16.5),
+            title(if w < 230. { 13. } else { 15. }),
             if home.hovered() { c.accent } else { c.ink },
         );
-        if ctx.input(|i| i.time % 1.1) < 0.55 {
+        if w >= 230. && ctx.input(|i| i.time % 1.1) < 0.55 {
             p.rect_filled(
                 rect(word.right() + 2., word.center().y + 7., 10., 2.),
                 0,
@@ -1610,11 +1610,11 @@ impl App {
         }
         for (i, name) in [
             if private {
-                "NEW PRIVATE CHAT"
+                "New private chat"
             } else {
-                "NEW CHAT"
+                "New chat"
             },
-            "FREEBIRD",
+            "Freebird",
         ]
         .into_iter()
         .enumerate()
@@ -1642,7 +1642,7 @@ impl App {
                 row.left_center() + vec2(18., 0.),
                 Align2::LEFT_CENTER,
                 name,
-                mono(14.),
+                ui_font(14.),
                 fg,
             );
             if i != 1 {
@@ -1650,7 +1650,7 @@ impl App {
                     row.right_center() - vec2(19., 0.),
                     Align2::RIGHT_CENTER,
                     "+",
-                    mono(18.),
+                    ui_font(18.),
                     if active { fg } else { c.dim },
                 );
             }
@@ -1672,17 +1672,17 @@ impl App {
             dot + vec2(14., 0.),
             Align2::LEFT_CENTER,
             if self.catalog.running() {
-                "INSTALLING MODEL"
+                "Installing model"
             } else if let Some(i) = plan(self.model) {
                 if CLOUD[i].claude {
-                    "USING CLAUDE"
+                    "Using Claude"
                 } else {
-                    "USING CHATGPT"
+                    "Using ChatGPT"
                 }
             } else {
-                "LOCAL INFERENCE"
+                "Local inference"
             },
-            mono(12.),
+            ui_font(12.),
             c.dim,
         );
         p.hline(r.x_range(), r.bottom() - 44., edge);
@@ -1705,7 +1705,7 @@ impl App {
                 0 => gear(&p, b.center(), color),
                 1 => {
                     p.circle_stroke(b.center(), 8., Stroke::new(1.4_f32, color));
-                    p.text(b.center(), Align2::CENTER_CENTER, "?", mono(12.), color);
+                    p.text(b.center(), Align2::CENTER_CENTER, "?", ui_font(12.), color);
                 }
                 _ if light => moon(&p, b.center(), color),
                 _ => sun(&p, b.center(), color),
@@ -1724,7 +1724,13 @@ impl App {
         }
         let label = pos2(x + 18., y + 175.);
         if private {
-            p.text(label, Align2::LEFT_CENTER, "INCOGNITO", mono(12.), c.accent);
+            p.text(
+                label,
+                Align2::LEFT_CENTER,
+                "Incognito",
+                ui_font(12.),
+                c.accent,
+            );
             let mut pane = box_ui(
                 ui,
                 "temporary",
@@ -1764,7 +1770,13 @@ impl App {
         );
         if !self.filter.is_empty() {
             let clear = rect(search.right() - 28., search.top(), 28., 35.);
-            p.text(clear.center(), Align2::CENTER_CENTER, "×", mono(16.), c.dim);
+            p.text(
+                clear.center(),
+                Align2::CENTER_CENTER,
+                "×",
+                ui_font(16.),
+                c.dim,
+            );
             if mouse(ui, "clear-search", clear).clicked() {
                 self.filter.clear();
             }
@@ -1812,13 +1824,13 @@ impl App {
                     }
                 }
                 if !found {
-                    list_head(ui, w, "NO MATCHING CHATS", "", c);
+                    list_head(ui, w, "No matching chats", "", c);
                 }
                 return;
             }
             let home = |a: &Chat| projects.iter().find(|p| p.id == a.project).map(|p| p.id);
             let mut chosen = None;
-            let add = list_head(ui, w, "PROJECTS", "+", c).on_hover_text("New project");
+            let add = list_head(ui, w, "Projects", "+", c).on_hover_text("New project");
             if add.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 chosen = Some(Pick::Show(Dialog::Project(0), 0));
             }
@@ -1851,7 +1863,7 @@ impl App {
                 }
             }
             let loose: Vec<_> = chats.filter(|(_, a)| home(a).is_none()).collect();
-            list_head(ui, w, "PAST CHATS", &format!("{:02}", loose.len()), c);
+            list_head(ui, w, "Past chats", &format!("{:02}", loose.len()), c);
             for (i, _) in loose {
                 chat(ui, i, 18.);
             }
@@ -1915,7 +1927,7 @@ impl App {
     fn bar(&mut self, ui: &mut Ui, r: Rect) {
         let c = self.pal();
         let y = r.top();
-        if control(ui, "studio", rect(r.left(), y, 92., 38.), "STUDIO", c)
+        if control(ui, "studio", rect(r.left(), y, 92., 38.), "Studio", c)
             .on_hover_text("Local image and video generation")
             .clicked()
         {
@@ -1957,7 +1969,7 @@ impl App {
         let agent = self.agent_mode();
         let p = ui.painter().clone();
         let mut x = r.center().x - 99.;
-        for (label, on, w) in [("CHAT", false, 72.), ("AGENT", true, 72.)] {
+        for (label, on, w) in [("Chat", false, 72.), ("Agent", true, 72.)] {
             let seg = rect(x, y, w, 38.);
             let resp = mouse(ui, ("mode", on), seg).on_hover_text(if on {
                 "Agent: can use files, commands and the web on this PC"
@@ -1970,7 +1982,7 @@ impl App {
                 seg.center(),
                 Align2::CENTER_CENTER,
                 label,
-                mono(12.5),
+                ui_font(14.),
                 if on == agent { Color32::BLACK } else { c.dim },
             );
             if resp.clicked() && !self.busy {
@@ -2130,7 +2142,7 @@ impl App {
                         .desired_width(f32::INFINITY)
                         .desired_rows(2)
                         .char_limit(24000)
-                        .font(FontId::proportional(14.5))
+                        .font(FontId::proportional(16.))
                         .hint_text(text(hint, 14.5, c.dim))
                         .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
                 );
@@ -2142,8 +2154,8 @@ impl App {
         let y = r.bottom() - 27.;
         let wide = r.width() > 700.;
         // The model, shortened if its name does not fit beside the rest.
-        let name = self.model_name(self.model).to_uppercase();
-        let size = |s: &str| p.layout_no_wrap(s.into(), mono(12.), c.ink).size().x;
+        let name = self.model_name(self.model);
+        let size = |s: &str| p.layout_no_wrap(s.into(), ui_font(12.), c.ink).size().x;
         let room =
             r.width() - if self.streaming() { 132. } else { 0. } - if wide { 456. } else { 316. };
         let mut shown = name.clone();
@@ -2159,7 +2171,7 @@ impl App {
             model.left_center() + vec2(10., 0.),
             Align2::LEFT_CENTER,
             shown,
-            mono(12.),
+            ui_font(12.),
             color,
         );
         let v = model.right_center() - vec2(14., 0.);
@@ -2173,7 +2185,13 @@ impl App {
         }
         let x = model.right() + 16.;
         if wide {
-            p.text(pos2(x, y), Align2::LEFT_CENTER, "EFFORT", mono(12.), c.dim);
+            p.text(
+                pos2(x, y),
+                Align2::LEFT_CENTER,
+                "Effort",
+                ui_font(12.),
+                c.dim,
+            );
         }
         let line = rect(x + if wide { 58. } else { 0. }, y - 14., 111., 28.);
         let resp = ui
@@ -2210,8 +2228,8 @@ impl App {
             p.text(
                 pos2(line.right() + 10., y),
                 Align2::LEFT_CENTER,
-                EFFORT[self.effort].to_uppercase(),
-                mono(12.5),
+                EFFORT[self.effort],
+                ui_font(14.),
                 accent,
             );
         }
@@ -2219,14 +2237,14 @@ impl App {
             let n = self.chat().unwrap().pending.len();
             let queue = rect(r.right() - 251., y - 15., 86., 30.);
             let now = rect(r.right() - 159., y - 15., 73., 30.);
-            if control(ui, "queue", queue, &format!("QUEUE {n}/8"), c)
+            if control(ui, "queue", queue, &format!("Queue {n}/8"), c)
                 .on_hover_text("Enter · Follow up after this answer")
                 .clicked()
                 || enter
             {
                 self.enqueue(&ctx, false);
             }
-            if control(ui, "now", now, "SEND NOW", c)
+            if control(ui, "now", now, "Send now", c)
                 .on_hover_text("Keep the partial answer and run this follow-up next")
                 .clicked()
             {
@@ -2255,8 +2273,8 @@ impl App {
         p.text(
             button.center(),
             Align2::CENTER_CENTER,
-            if self.busy { "STOP" } else { "SEND" },
-            mono(12.),
+            if self.busy { "Stop" } else { "Send" },
+            ui_font(12.),
             if send.hovered() || self.busy {
                 Color32::BLACK
             } else {
@@ -2310,7 +2328,7 @@ impl App {
                 secs / 60,
                 secs % 60
             ),
-            mono(12.5),
+            ui_font(14.),
             c.dim,
         );
         // One dot: it swells with whoever is talking and breathes while thinking.
@@ -2348,7 +2366,7 @@ impl App {
             pos2(x, center.y + base * 1.75),
             Align2::CENTER_CENTER,
             label,
-            mono(13.),
+            ui_font(13.),
             c.accent,
         );
         // Captions: the end of what was said last.
@@ -2411,7 +2429,7 @@ impl App {
             end.center(),
             Align2::CENTER_CENTER,
             "END CALL",
-            mono(12.5),
+            ui_font(14.),
             if resp.hovered() {
                 c.page
             } else {
@@ -2476,8 +2494,7 @@ impl App {
                             let (mark, _) = ui.allocate_exact_size(vec2(22., 24.), Sense::hover());
                             logo(ui.painter(), mark.center(), 19., accent);
                             ui.label(
-                                text(self.model_name(t.model).to_uppercase(), 12., accent)
-                                    .font(mono(12.5)),
+                                text(self.model_name(t.model), 12., accent).font(ui_font(14.)),
                             );
                             ui.label(text(EFFORT[t.effort.min(2)], 13., c.dim));
                             if last && self.busy {
@@ -2509,28 +2526,26 @@ impl App {
                         if t.limited {
                             ui.label(text("Response limit reached. Ask to continue.", 13., c.dim));
                         }
-                        if self.private.is_none() && ui.small_button("COPY PROMPT").clicked() {
-                            ui.ctx().copy_text(t.user.clone());
-                        }
-                        if !(self.busy && last) {
-                            ui.horizontal(|ui| {
+                        ui.add_space(4.);
+                        ui.horizontal_wrapped(|ui| {
+                            if self.private.is_none() && chip(ui, "Copy prompt").clicked() {
+                                ui.ctx().copy_text(t.user.clone());
+                            }
+                            if !(self.busy && last) {
                                 if self.private.is_none()
                                     && !t.answer.is_empty()
-                                    && ui.small_button("COPY").clicked()
+                                    && chip(ui, "Copy reply").clicked()
                                 {
                                     ui.ctx().copy_text(t.answer.clone());
                                 }
-                                if last
-                                    && self.input.is_empty()
-                                    && ui.small_button("RETRY").clicked()
-                                {
+                                if last && self.input.is_empty() && chip(ui, "Retry").clicked() {
                                     retry = true;
                                 }
                                 if t.answer.is_empty() {
                                     ui.label(text("No reply saved.", 13., c.dim));
                                 }
-                            });
-                        }
+                            }
+                        });
                         ui.add_space(26.);
                         seen += 1;
                     });
@@ -2685,8 +2700,8 @@ impl App {
         let clouds = if private { 0 } else { CLOUD.len() };
         for i in (PLAN..PLAN + clouds).chain(0..self.model_count()) {
             if i == 0 || i == PLAN {
-                let head = ["ON THIS PC, PRIVATE", "YOUR CLAUDE AND CHATGPT PLANS"];
-                ui.label(text(head[usize::from(i == PLAN)], 12., c.accent).font(mono(12.)));
+                let head = ["On this PC · private", "Your Claude and ChatGPT plans"];
+                ui.label(text(head[usize::from(i == PLAN)], 12., c.accent).font(ui_font(12.)));
             }
             if i == PLAN {
                 ui.label(text("Messages go to that company under your own account and count toward its limits. Memory and everything said to local models stay here.",13.,c.dim));
@@ -2736,27 +2751,27 @@ impl App {
                 r.right_center() - vec2(108., 0.),
                 Align2::RIGHT_CENTER,
                 &size,
-                mono(12.),
+                ui_font(12.),
                 c.dim,
             );
             let label = if unfit {
-                "CHAT ONLY"
+                "Chat only"
             } else if active {
-                "ACTIVE"
+                "Active"
             } else if ready {
-                "SELECT"
+                "Select"
             } else if cloud.is_some() {
-                "SET UP"
+                "Set up"
             } else if bundled {
-                "INSTALL +"
+                "Install +"
             } else {
-                "MISSING"
+                "Missing"
             };
             p.text(
                 r.right_center() - vec2(12., 0.),
                 Align2::RIGHT_CENTER,
                 label,
-                mono(12.),
+                ui_font(12.),
                 if active || resp.hovered() || (!ready && bundled) {
                     c.accent
                 } else {
@@ -2801,7 +2816,7 @@ impl App {
                 r.right_center() - vec2(12., 0.),
                 Align2::RIGHT_CENTER,
                 "ADD +",
-                mono(12.),
+                ui_font(12.),
                 c.accent,
             );
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
@@ -2851,8 +2866,8 @@ impl App {
         }
     }
     fn memories(&mut self, ui: &mut Ui, c: Palette) {
-        ui.label(text("The app keeps short facts about you and the steps of tasks Freebird has done, so every model can help you better and faster. It is all encrypted on this PC. Incognito chats never use it or add to it.",14.,c.dim));
-        ui.label(text("LEARNING", 12., c.accent).font(mono(12.)));
+        ui.label(text("Chat memory and previously saved skills are encrypted on this PC. Incognito skips them. Manage reviewed Freebird examples under Voice in Settings.",14.,c.dim));
+        ui.label(text("Learning", 12., c.accent).font(ui_font(12.)));
         for (off, name, detail) in [
             (
                 false,
@@ -2871,7 +2886,7 @@ impl App {
             }
         }
         ui.add_space(4.);
-        ui.label(text("FACTS ABOUT YOU", 12., c.accent).font(mono(12.)));
+        ui.label(text("Facts about you", 12., c.accent).font(ui_font(12.)));
         let projects = &self.data.projects;
         let notes = &mut self.data.learned.notes;
         ui.label(text(
@@ -2895,11 +2910,11 @@ impl App {
             ui.horizontal(|ui| {
                 let (who, tip) = match n.local {
                     true => (
-                        "ONLY LOCAL MODELS KNOW THIS",
+                        "Only local models know this",
                         "Click to let Claude and ChatGPT know it too",
                     ),
                     false => (
-                        "ALL MODELS KNOW THIS",
+                        "All models know this",
                         "Click to keep it from Claude and ChatGPT from now on",
                     ),
                 };
@@ -2907,7 +2922,7 @@ impl App {
                     n.local = !n.local;
                     save = true;
                 }
-                if chip(ui, "DELETE").clicked() {
+                if chip(ui, "Delete").clicked() {
                     gone = Some(i);
                 }
                 if let Some(p) = projects.iter().find(|p| p.id == n.project) {
@@ -2925,7 +2940,7 @@ impl App {
         }
         self.skills(ui, c);
         ui.add_space(4.);
-        ui.label(text("YOUR OWN NOTE", 12., c.accent).font(mono(12.)));
+        ui.label(text("Your own note", 12., c.accent).font(ui_font(12.)));
         ui.label(text(
             "Anything you want every chat to know from the start. Only you change this.",
             13.,
@@ -2961,8 +2976,8 @@ impl App {
     }
     fn erase_button(&mut self, ui: &mut Ui, c: Palette) {
         ui.add_space(4.);
-        ui.label(text("YOUR DATA", 12., c.accent).font(mono(12.)));
-        let label = text("CLEAR ALL MY DATA", 13., c.down).font(mono(13.));
+        ui.label(text("Your data", 12., c.accent).font(ui_font(12.)));
+        let label = text("Clear all my data", 13., c.down).font(ui_font(13.));
         if ui
             .add_enabled(!self.busy && self.streams.is_empty(), Button::new(label))
             .clicked()
@@ -3012,7 +3027,7 @@ impl App {
     }
     // Every skill, each to open and change or to delete.
     fn skills(&mut self, ui: &mut Ui, c: Palette) {
-        ui.label(text("SKILLS FREEBIRD LEARNED", 12., c.accent).font(mono(12.)));
+        ui.label(text("Saved Freebird skills", 12., c.accent).font(ui_font(12.)));
         let skills = &mut self.data.learned.skills;
         ui.label(text(
             match skills.is_empty() {
@@ -3027,10 +3042,10 @@ impl App {
             let task = brief(&s.task.replace('\n', " "), 66);
             ui.label(text(format!("“{task}”"), 13.5, c.ink));
             ui.horizontal(|ui| {
-                if chip(ui, "EDIT STEPS").clicked() {
+                if chip(ui, "Edit steps").clicked() {
                     open = Some(i);
                 }
-                if chip(ui, "DELETE").clicked() {
+                if chip(ui, "Delete").clicked() {
                     gone = Some(i);
                 }
                 let secs = |n: u64| n as f64 / 1000.;
@@ -3061,15 +3076,15 @@ impl App {
         let Some(s) = self.data.learned.skills.get_mut(i) else {
             return;
         };
-        ui.label(text("WHEN YOU SAY", 12., c.accent).font(mono(12.)));
+        ui.label(text("When you say", 12., c.accent).font(ui_font(12.)));
         ui.add(field(&mut s.task, "The request", 1, c).char_limit(300));
         ui.add_space(4.);
-        ui.label(text("IT DOES THIS", 12., c.accent).font(mono(12.)));
+        ui.label(text("It does this", 12., c.accent).font(ui_font(12.)));
         let mut gone = None;
         for (k, step) in s.steps.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 let what = step["do"].as_str().unwrap_or("").to_uppercase();
-                let label = text(what, 12., c.dim).font(mono(12.));
+                let label = text(what, 12., c.dim).font(ui_font(12.));
                 ui.add_sized([64., 30.], egui::Label::new(label));
                 let part = [
                     "target", "text", "keys", "title", "on", "command", "path", "url", "query",
@@ -3111,7 +3126,7 @@ impl App {
             .enumerate()
         {
             ui.add_space(6.);
-            ui.label(text(name, 12., c.accent).font(mono(12.)));
+            ui.label(text(name, 12., c.accent).font(ui_font(12.)));
             let claude = i == 0;
             let (line, button) = match (self.clouds[i], signed[i]) {
                 (false, _) if claude => (
@@ -3143,7 +3158,7 @@ impl App {
             }
         }
         ui.add_space(6.);
-        ui.label(text("ON THIS PC", 12., c.accent).font(mono(12.)));
+        ui.label(text("ON THIS PC", 12., c.accent).font(ui_font(12.)));
         let ready = (0..self.model_count())
             .filter(|&i| self.model_ready(i))
             .count();
@@ -3188,10 +3203,10 @@ impl App {
             let tall=(screen.y-170.).min(860.);
             // The scroll bar gets its own space instead of covering the cards.
             ui.spacing_mut().scroll.floating_allocated_width=12.;
-            let (name,action)=match d {Dialog::Memory=>("Memory and skills","DONE"),Dialog::Skill(_)=>("Skill","SAVE"),Dialog::Erase=>("Clear all your data?","DELETE EVERYTHING"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::Models=>("Models","DONE"),Dialog::Remove(_)=>("Remove this model?","REMOVE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Connect=>("Connect your AI","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Reader=>("Window reader","CLOSE"),Dialog::Freebird=>("Freebird","START AGENT"),Dialog::Help=>("Guide","DONE"),Dialog::Project(0)=>("New project","CREATE"),Dialog::Project(_)=>("Project","SAVE"),Dialog::DropProject(_)=>("Delete this project?","DELETE")};
+            let (name,action)=match d {Dialog::Memory=>("Memory and skills","Done"),Dialog::Skill(_)=>("Skill","Save"),Dialog::Erase=>("Clear all your data?","Delete everything"),Dialog::Delete=>("Delete this chat?","Delete"),Dialog::Rename=>("Rename chat","Save"),Dialog::Models=>("Models","Done"),Dialog::Remove(_)=>("Remove this model?","Remove"),Dialog::Install(i)=>(MODELS[i].name,"Download"),Dialog::Custom=>("Add a model","Download"),Dialog::Settings=>("Settings","Done"),Dialog::Connect=>("Connect your AI","Done"),Dialog::Voice=>("Set up calls","Download"),Dialog::Voices=>("Voice","Done"),Dialog::Reader=>("Window reader","Close"),Dialog::Freebird=>("Freebird","Start agent"),Dialog::Help=>("Guide","Done"),Dialog::Project(0)=>("New project","CREATE"),Dialog::Project(_)=>("Project","Save"),Dialog::DropProject(_)=>("Delete this project?","Delete")};
             if d==Dialog::Settings{self.inner=true;}
-            let back=match d {Dialog::Install(_)|Dialog::Custom|Dialog::Remove(_)=>Some(("MODELS",Dialog::Models)),Dialog::Settings=>None,Dialog::Skill(_)=>Some(("MEMORY AND SKILLS",Dialog::Memory)),_=>self.inner.then_some(("SETTINGS",Dialog::Settings))};
-            if let Some((label,to))=back && ui.add(Button::new(text(format!("‹ {label}"),12.,c.accent).font(mono(12.))).frame(false)).on_hover_cursor(CursorIcon::PointingHand).clicked(){self.dialog=Some(to);}
+            let back=match d {Dialog::Install(_)|Dialog::Custom|Dialog::Remove(_)=>Some(("Models",Dialog::Models)),Dialog::Settings=>None,Dialog::Skill(_)=>Some(("MEMORY AND SKILLS",Dialog::Memory)),_=>self.inner.then_some(("Settings",Dialog::Settings))};
+            if let Some((label,to))=back && ui.add(Button::new(text(format!("‹ {label}"),12.,c.accent).font(ui_font(12.))).frame(false)).on_hover_cursor(CursorIcon::PointingHand).clicked(){self.dialog=Some(to);}
             ui.horizontal(|ui|{
                 ui.label(RichText::new(name).font(title(22.)));
                 ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
@@ -3223,14 +3238,14 @@ impl App {
                 Dialog::Custom=>{
                     ui.label(text("Add any GGUF model. Custom models are NOT size- or hash-verified: only add files you trust. Pick the prompt format that matches the model.",14.,c.dim));
                     ui.add_space(4.);
-                    ui.label(text("NAME",11.,c.dim).font(mono(11.)));
+                    ui.label(text("Name",11.,c.dim).font(ui_font(11.)));
                     ui.add(field(&mut self.cm_name,"e.g. Dolphin 3 8B",1,c).char_limit(60));
                     ui.add_space(4.);
-                    ui.label(text("DOWNLOAD URL (optional)",11.,c.dim).font(mono(11.)));
+                    ui.label(text("DOWNLOAD URL (optional)",11.,c.dim).font(ui_font(11.)));
                     ui.add(field(&mut self.cm_url,"https://…/model.gguf, or use Local file",1,c));
                     ui.add_space(4.);
                     ui.horizontal(|ui|{
-                        ui.label(text("PROMPT FORMAT",11.,c.dim).font(mono(11.)));
+                        ui.label(text("PROMPT FORMAT",11.,c.dim).font(ui_font(11.)));
                         egui::ComboBox::from_id_salt("tmpl").selected_text(Template::ALL[self.cm_template].1).show_ui(ui,|ui|{
                             for (k,(_,label)) in Template::ALL.iter().enumerate(){
                                 ui.selectable_value(&mut self.cm_template,k,*label);
@@ -3240,25 +3255,25 @@ impl App {
                     ui.label(text("DOWNLOAD fetches the URL over HTTPS. Local file copies a GGUF already on this PC.",13.,c.dim));
                 }
                 Dialog::Settings=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|{
-                    ui.label(text("MODELS",12.,c.accent).font(mono(12.)));
+                    ui.label(text("Models",12.,c.accent).font(ui_font(12.)));
                     if option(ui,false,"Manage models","Install, add or remove local models, or pick a Claude or ChatGPT model.",c){self.find_clouds();self.dialog=Some(Dialog::Models);}
                     if option(ui,false,"Connect Claude and ChatGPT","Use the plans you already have. Install and sign in from here.",c){self.dialog=Some(Dialog::Connect);}
                     ui.add_space(4.);
                     if self.private.is_none(){
-                        ui.label(text("YOUR NAME",12.,c.accent).font(mono(12.)));
+                        ui.label(text("Your name",12.,c.accent).font(ui_font(12.)));
                         if ui.add(field(&mut self.data.nickname,"What should the AI call you?",1,c).char_limit(40)).changed(){self.save();}
                         ui.label(text("Every model gets to know it, Claude and ChatGPT too. Leave it empty for no name.",13.,c.dim));
                         ui.add_space(4.);
-                        ui.label(text("MEMORY",12.,c.accent).font(mono(12.)));
+                        ui.label(text("Memory",12.,c.accent).font(ui_font(12.)));
                         if option(ui,false,"Memory and skills","See, change or delete everything it has learned about you and how to do things.",c){self.dialog=Some(Dialog::Memory);}
                         ui.add_space(4.);
                     }
-                    ui.label(text("AGENT ACTIONS",12.,c.accent).font(mono(12.)));
+                    ui.label(text("Agent actions",12.,c.accent).font(ui_font(12.)));
                     if option(ui,!self.data.auto,"Confirm each action","Commands, file writes, web searches and page fetches wait for your approval. Recommended.",c){self.data.auto=false;self.always=false;self.save();}
                     if option(ui,self.data.auto,"Autonomous","Agent mode acts without asking. A model can delete or overwrite files by mistake, and a web page it reads could mislead it. There is no undo.",c){self.data.auto=true;self.save();}
-                    ui.label(text("Applies to Agent mode from the next message, Freebird keeps confirmation on. Chat mode never uses tools.",13.,c.dim));
+                    ui.label(text("Applies to your next Agent message. Freebird keeps confirmation on. Chat mode never uses tools.",13.,c.dim));
                     ui.add_space(4.);
-                    ui.label(text("VOICE",12.,c.accent).font(mono(12.)));
+                    ui.label(text("Voice",12.,c.accent).font(ui_font(12.)));
                     self.voices(ui,c);
                     if self.private.is_none(){
                         ui.label("Local vocabulary · one line per term");
@@ -3272,14 +3287,14 @@ impl App {
                         ui.label("Local examples · topic => preference or successful steps");
                         ui.add(field(&mut self.example_edit,"One reviewed example per line. Avoid secrets.",3,c).char_limit(2000));
                         ui.horizontal(|ui|{
-                            if ui.button("SAVE").clicked(){self.data.vocabulary=self.dict_edit.clone();self.data.examples=self.example_edit.clone();self.store();}
-                            if ui.button("RESET").clicked(){self.dict_edit.clear();self.example_edit.clear();self.data.vocabulary.clear();self.data.examples.clear();self.store();}
+                            if ui.button("Save").clicked(){self.data.vocabulary=self.dict_edit.clone();self.data.examples=self.example_edit.clone();self.store();}
+                            if ui.button("Reset").clicked(){self.dict_edit.clear();self.example_edit.clear();self.data.vocabulary.clear();self.data.examples.clear();self.store();}
                         });
                         let enabled=&mut self.data.free_personal;
                         if ui.checkbox(enabled,"Use reviewed examples in local Freebird").changed(){self.store();}
                     }
                     ui.add_space(4.);
-                    ui.label(text("CALLS",12.,c.accent).font(mono(12.)));
+                    ui.label(text("Calls",12.,c.accent).font(ui_font(12.)));
                     let push=self.data.push_to_talk;
                     if option(ui,!push,"Hands-free","Just talk. Pause when you are done, and talk over a reply to interrupt it.",c){self.data.push_to_talk=false;}
                     if option(ui,push,"Push to talk","The microphone records only while you hold F2 or the button.",c){self.data.push_to_talk=true;}
@@ -3287,9 +3302,9 @@ impl App {
                     ui.add_space(4.);
                     self.connections(ui,c);
                     ui.add_space(4.);
-                    ui.label(text("ABOUT",12.,c.accent).font(mono(12.)));
+                    ui.label(text("About",12.,c.accent).font(ui_font(12.)));
                     ui.label("Local models run in this process with no server and no telemetry. If you pick a Claude or ChatGPT model, your messages to it, and in Freebird your screen, go to that company under your own account. Otherwise the network is used only for downloads you start and for what Agent mode and Freebird do: web searches, page fetches and any command or app that goes online.");
-                    ui.label(text("PRIVACY",12.,c.accent).font(mono(12.)));
+                    ui.label(text("Privacy",12.,c.accent).font(ui_font(12.)));
                     ui.label("Regular chats and memory are encrypted for your Windows account in %LOCALAPPDATA%\\Emancipated.");
                     ui.label(text("Other programs running as you may access saved data. Incognito skips the library. Windows paging, screen capture and crash dumps are outside the app’s control.",14.,c.dim));
                     ui.label(text("8,192 tokens per request. Older exchanges are omitted when necessary. The model unloads after 3 minutes idle.",14.,c.dim));
@@ -3314,7 +3329,7 @@ impl App {
             }
             ui.add_space(6.);
             ui.horizontal(|ui|{
-                if ui.add(Button::new(text(action,13.,c.page).font(mono(13.))).fill(if matches!(d,Dialog::Delete|Dialog::Remove(_)|Dialog::DropProject(_)|Dialog::Erase){c.down}else{c.ink}).min_size(vec2(80.,38.))).clicked(){
+                if ui.add(Button::new(text(action,13.,c.page).font(ui_font(13.))).fill(if matches!(d,Dialog::Delete|Dialog::Remove(_)|Dialog::DropProject(_)|Dialog::Erase){c.down}else{c.ink}).min_size(vec2(80.,38.))).clicked(){
                     match d {
                         Dialog::Skill(i)=>{
                             let skills=&mut self.data.learned.skills;
@@ -3354,7 +3369,7 @@ impl App {
                     let bytes=std::fs::metadata(&path).map(|m|m.len()).unwrap_or(0);
                     self.add_custom(Source::File(path),bytes);
                 }
-                if !matches!(d,Dialog::Reader|Dialog::Memory|Dialog::Models|Dialog::Settings|Dialog::Connect|Dialog::Voices|Dialog::Help)&&ui.button("CANCEL").clicked(){self.dialog=None;}
+                if !matches!(d,Dialog::Reader|Dialog::Memory|Dialog::Models|Dialog::Settings|Dialog::Connect|Dialog::Voices|Dialog::Help)&&ui.button("Cancel").clicked(){self.dialog=None;}
             });
         });
         if close || popup.should_close() {
@@ -3448,7 +3463,7 @@ fn first_title(q: &str) -> String {
 
 fn guide(ui: &mut Ui, c: Palette) {
     for (name, body) in GUIDE {
-        ui.label(text(name, 12., c.accent).font(mono(12.)));
+        ui.label(text(name, 12., c.accent).font(ui_font(12.)));
         message(ui, body, c);
         ui.add_space(10.);
     }
@@ -3511,7 +3526,7 @@ fn code_rain(ui: &Ui, r: Rect, strength: f32, color: Color32) {
                 ),
                 Align2::CENTER_TOP,
                 glyph,
-                mono(13.),
+                ui_font(13.),
                 color.gamma_multiply(fade),
             );
         }
@@ -3526,10 +3541,18 @@ fn brief(s: &str, n: usize) -> String {
 }
 // One line of the sidebar's list, and the title above a group of them.
 fn list_row(ui: &mut Ui, w: f32, inset: f32, name: &str, on: bool, c: Palette) -> Response {
-    let (row, response) = ui.allocate_exact_size(vec2(w, 34.), Sense::click());
+    let (row, response) = ui.allocate_exact_size(vec2(w, 38.), Sense::click());
     if on || response.hovered() {
+        let band = row.shrink2(vec2(8., 2.));
         ui.painter()
-            .rect_filled(row, 0, if on { c.pick } else { c.soft });
+            .rect_filled(band, 4, if on { c.fill } else { c.soft });
+        if on {
+            ui.painter().rect_filled(
+                rect(band.left(), band.top() + 7., 3., band.height() - 14.),
+                1,
+                c.accent,
+            );
+        }
     }
     ui.painter()
         .with_clip_rect(ui.clip_rect().intersect(row.shrink2(vec2(16., 0.))))
@@ -3537,8 +3560,12 @@ fn list_row(ui: &mut Ui, w: f32, inset: f32, name: &str, on: bool, c: Palette) -
             row.left_center() + vec2(inset, 0.),
             Align2::LEFT_CENTER,
             name,
-            FontId::proportional(13.5),
-            if on { Color32::BLACK } else { c.ink },
+            if on {
+                ui_font(15.)
+            } else {
+                FontId::proportional(15.)
+            },
+            c.ink,
         );
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -3550,7 +3577,7 @@ fn list_head(ui: &mut Ui, w: f32, name: &str, end: &str, c: Palette) -> Response
         pos2(row.left() + 18., y),
         Align2::LEFT_CENTER,
         name,
-        mono(12.),
+        ui_font(12.),
         c.dim,
     );
     let size = if end == "+" { 18. } else { 12. };
@@ -3558,15 +3585,15 @@ fn list_head(ui: &mut Ui, w: f32, name: &str, end: &str, c: Palette) -> Response
         pos2(row.right() - 19., y),
         Align2::RIGHT_CENTER,
         end,
-        mono(size),
+        ui_font(size),
         c.dim,
     );
     response
 }
 // A small button that belongs to the line above it.
 fn chip(ui: &mut Ui, label: &str) -> Response {
-    let label = RichText::new(label).font(mono(11.5));
-    ui.spacing_mut().button_padding = vec2(9., 3.);
+    let label = RichText::new(label).font(ui_font(13.));
+    ui.spacing_mut().button_padding = vec2(10., 4.);
     ui.add(Button::new(label).min_size(vec2(0., 24.)))
 }
 // A small x that takes something out of a list.
@@ -3668,7 +3695,7 @@ fn step(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(text(s.tool.to_uppercase(), 12.5, c.accent).font(mono(12.5)));
+                ui.label(text(s.tool.to_uppercase(), 12.5, c.accent).font(ui_font(14.)));
                 let state = if asking {
                     "NEEDS YOUR APPROVAL"
                 } else if current && s.result.is_empty() {
@@ -3676,7 +3703,7 @@ fn step(
                 } else {
                     ""
                 };
-                ui.label(text(state, 12., c.dim).font(mono(12.)));
+                ui.label(text(state, 12., c.dim).font(ui_font(12.)));
             });
             let block = |ui: &mut Ui, id: &str, body: &str, color| {
                 ScrollArea::vertical()
@@ -3695,7 +3722,7 @@ fn step(
                 ui.horizontal(|ui| {
                     for (label, value) in [
                         ("APPROVE", Approval::Yes),
-                        ("DENY", Approval::No),
+                        ("Deny", Approval::No),
                         ("ALWAYS THIS SESSION", Approval::Always),
                     ] {
                         if ui.button(label).clicked() {
@@ -4070,26 +4097,26 @@ mod privacy {
         click(&mut app, "Memory and skills");
         assert!(app.dialog == Some(Dialog::Memory));
         // The newest skill is listed first.
-        click(&mut app, "EDIT STEPS");
+        click(&mut app, "Edit steps");
         assert!(app.dialog == Some(Dialog::Skill(1)));
-        click(&mut app, "SAVE");
+        click(&mut app, "Save");
         assert!(app.dialog == Some(Dialog::Memory));
-        click(&mut app, "ALL MODELS KNOW THIS");
+        click(&mut app, "All models know this");
         assert!(app.data.learned.notes[0].local);
-        click(&mut app, "DELETE");
+        click(&mut app, "Delete");
         assert!(app.data.learned.notes.is_empty() && app.data.learned.skills.len() == 2);
-        click(&mut app, "DELETE");
+        click(&mut app, "Delete");
         assert_eq!(app.data.learned.skills[0].task, "Open Notepad");
         assert_eq!(app.data.learned.skills.len(), 1);
-        click(&mut app, "‹ SETTINGS");
+        click(&mut app, "‹ Settings");
         assert!(app.dialog == Some(Dialog::Settings));
         click(&mut app, "Memory and skills");
-        click(&mut app, "CLEAR ALL MY DATA");
-        click(&mut app, "CANCEL");
+        click(&mut app, "Clear all my data");
+        click(&mut app, "Cancel");
         assert_eq!(app.data.learned.skills.len(), 1);
         app.dialog = Some(Dialog::Memory);
-        click(&mut app, "CLEAR ALL MY DATA");
-        click(&mut app, "DELETE EVERYTHING");
+        click(&mut app, "Clear all my data");
+        click(&mut app, "Delete everything");
         assert!(app.data.learned.skills.is_empty() && app.dialog.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }

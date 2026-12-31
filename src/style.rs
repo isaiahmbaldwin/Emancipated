@@ -79,6 +79,10 @@ pub fn palette(light: bool) -> Palette {
 pub fn text(t: impl Into<String>, size: f32, color: Color32) -> RichText {
     RichText::new(t).size(size).color(color)
 }
+// Windows UI text falls back to bundled Inter when Segoe is unavailable.
+pub fn ui_font(size: f32) -> FontId {
+    FontId::new(size.max(13.), FontFamily::Name("controls".into()))
+}
 pub fn mono(size: f32) -> FontId {
     FontId::monospace(size)
 }
@@ -112,6 +116,19 @@ pub fn setup(ctx: &Context) {
         .get_mut(&normal)
         .unwrap()
         .insert(0, "Inter".into());
+    let mut controls = f.families[&normal].clone();
+    for (names, file) in [
+        (f.families.get_mut(&normal).unwrap(), "segoeui"),
+        (&mut controls, "seguisb"),
+    ] {
+        if let Ok(bytes) = std::fs::read(format!("C:/Windows/Fonts/{file}.ttf")) {
+            f.font_data
+                .insert(file.into(), FontData::from_owned(bytes).into());
+            names.insert(0, file.into());
+        }
+    }
+    f.families
+        .insert(FontFamily::Name("controls".into()), controls);
     let mut heading = f.families[&normal].clone();
     heading.insert(0, "Archivo".into());
     f.families.insert(FontFamily::Name("title".into()), heading);
@@ -134,8 +151,8 @@ pub fn apply_theme(ctx: &Context, light: bool, accent: Color32) {
         ..Default::default()
     };
     let v = &mut s.visuals;
-    v.window_corner_radius = CornerRadius::ZERO;
-    v.menu_corner_radius = CornerRadius::ZERO;
+    v.window_corner_radius = CornerRadius::same(6);
+    v.menu_corner_radius = CornerRadius::same(4);
     v.panel_fill = c.page;
     v.window_fill = c.card;
     v.extreme_bg_color = c.page;
@@ -151,7 +168,7 @@ pub fn apply_theme(ctx: &Context, light: bool, accent: Color32) {
         &mut w.hovered,
         &mut w.open,
     ] {
-        b.corner_radius = CornerRadius::ZERO;
+        b.corner_radius = CornerRadius::same(3);
         b.expansion = 0.;
         b.weak_bg_fill = c.card;
         b.bg_fill = c.fill;
@@ -164,7 +181,7 @@ pub fn apply_theme(ctx: &Context, light: bool, accent: Color32) {
     s.spacing.item_spacing = vec2(8., 8.);
     s.text_styles
         .insert(TextStyle::Body, FontId::proportional(15.));
-    s.text_styles.insert(TextStyle::Button, mono(12.5));
+    s.text_styles.insert(TextStyle::Button, ui_font(14.));
     s.text_styles.insert(TextStyle::Monospace, mono(14.));
     ctx.set_style(s);
 }
@@ -200,7 +217,7 @@ pub fn control(ui: &Ui, id: &str, r: Rect, label: &str, c: Palette) -> Response 
         r.center(),
         Align2::CENTER_CENTER,
         label,
-        mono(12.5),
+        ui_font(14.),
         if hover { c.accent } else { c.ink },
     );
     a
@@ -208,7 +225,7 @@ pub fn control(ui: &Ui, id: &str, r: Rect, label: &str, c: Palette) -> Response 
 // A full-width choice with a title and an explanation.
 pub fn option(ui: &mut Ui, on: bool, name: &str, detail: &str, c: Palette) -> bool {
     let out = Frame::new()
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(Margin::symmetric(14, 11))
         .fill(if on { c.soft } else { c.card })
         .stroke(Stroke::new(1.0_f32, if on { c.accent } else { c.edge }))
         .show(ui, |ui| {
@@ -216,7 +233,7 @@ pub fn option(ui: &mut Ui, on: bool, name: &str, detail: &str, c: Palette) -> bo
             ui.spacing_mut().item_spacing.y = 3.;
             let color = if on { c.accent } else { c.ink };
             ui.add(Label::new(RichText::new(name).font(title(15.)).color(color)).selectable(false));
-            ui.add(Label::new(text(detail, 13., c.dim)).selectable(false));
+            ui.add(Label::new(text(detail, 14., c.dim)).selectable(false));
         });
     out.response
         .interact(Sense::click())
@@ -230,7 +247,7 @@ pub fn field<'a>(value: &'a mut String, hint: &str, rows: usize, c: Palette) -> 
         _ => TextEdit::multiline(value).desired_rows(rows),
     };
     edit.desired_width(f32::INFINITY)
-        .font(FontId::proportional(13.5))
+        .font(FontId::proportional(14.5))
         .margin(Margin::symmetric(12, 9))
         .hint_text(text(hint, 13.5, c.dim))
 }
@@ -290,7 +307,7 @@ pub fn message(ui: &mut Ui, s: &str, c: Palette) {
                         } else if b % 2 == 1 {
                             title(15.5)
                         } else {
-                            FontId::proportional(15.5)
+                            FontId::proportional(16.5)
                         };
                         job.append(
                             frag,
