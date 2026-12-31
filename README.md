@@ -1,6 +1,76 @@
+<div align="center">
+
 # Emancipated
 
-A private AI app for Windows. Chat, talk on a call, dictate, and let an AI work your PC, with models that run on your own computer. You can also connect the Claude or ChatGPT plan you already have.
+**Private AI for Windows, running on your own PC.**
+
+Chat, make images and video, talk on a call, and let Freebird help you in any app.<br>
+Local models run on your computer. No account, no telemetry.
+
+[**Download for Windows 11**](https://github.com/isaiahmbaldwin/Emancipated/releases/latest) · [Install guide](#install) · [How it works](#use) · [Privacy](#privacy-and-limits)
+
+<img src="docs/pictures/home.webp" width="880" alt="The Emancipated home screen in dark mode, with a message box, a model menu and past chats in the sidebar">
+
+</div>
+
+## What it does
+
+| | |
+| --- | --- |
+| **Chat** | Local models for writing, reasoning and code. Or connect the Claude or ChatGPT plan you already have. |
+| **Studio** | Images and short videos from a description or a reference image. Import your own models. |
+| **Freebird** | A small bar that looks at your screen, shows you what to click, and does tasks in your real apps. |
+| **Agent mode** | Works with files, commands and the web. Asks before each action unless you change that. |
+| **Calls** | Talk out loud with any model and interrupt it whenever you like. |
+| **Projects and memory** | Chats that share context, with facts you can review or turn off. |
+
+### Chat
+
+<img src="docs/pictures/chat.webp" width="880" alt="A chat with Qwen3 8B planning three days in Lisbon">
+
+Pick a model, set how much effort it puts in, and ask. Search past chats, group them into projects, or open Incognito to keep nothing.
+
+### Studio
+
+<img src="docs/pictures/studio.webp" width="880" alt="Studio showing a generated photo of a lighthouse at golden hour, with the prompt above it">
+
+<table>
+<tr>
+<td width="37%"><img src="docs/pictures/lighthouse.webp" alt="Generated picture of a white lighthouse on a rocky coast"></td>
+<td width="63%"><img src="docs/pictures/clip.webp" alt="Generated video of a golden retriever puppy running along a beach"></td>
+</tr>
+<tr>
+<td>Z-Image Turbo, 1024 × 1024, about 50 seconds</td>
+<td>FastWan 2.2, 832 × 480, 3 seconds long, about 70 seconds</td>
+</tr>
+</table>
+
+Both were made in Studio on an RTX 3070 Ti with 8 GB. **Import model** adds a Z-Image, Wan 2.2 5B, SDXL or SD 1.5 file of your own.
+
+<img src="docs/pictures/import.webp" width="880" alt="Studio asking to confirm the import of a model file, with an option to withhold explicit results">
+
+### Freebird
+
+<img src="docs/pictures/freebird.webp" width="880" alt="Freebird pointing an arrow at the Crop button of a photo app, with a short instruction card and its floating bar">
+
+Press **Alt+B** and say or type what you want. Freebird draws arrows, circles and notes on the screen, or does the task for you. Press Esc or **Stop** to end it at any time.
+
+### Agent mode
+
+<img src="docs/pictures/agent.webp" width="880" alt="Agent mode listing photos, running a command and writing a summary file, with each step shown">
+
+Every command, file and result appears in the conversation.
+
+<details>
+<summary><b>More screens</b>: model menu and light mode</summary>
+<br>
+
+<img src="docs/pictures/models.webp" width="880" alt="The model menu with cloud plans and local models">
+<img src="docs/pictures/light.webp" width="880" alt="A coding chat in light mode">
+
+</details>
+
+<sub>These pictures show the real interface filled with made-up chats. The Freebird scene is a simulation in an invented photo app. The lighthouse and the puppy are real Studio results. [How they are made](docs/readme_pictures.py)</sub>
 
 ## Install
 
@@ -167,7 +237,7 @@ Setup choices A and B include the speech models. Otherwise the first call downlo
 
 ## Uncensored models
 
-The three Uncensored models are community abliterated builds published by huihui_ai. Their weights were edited to suppress refusals, for security research on systems you own or are authorized to test. The app adds no content filter to any model. Abliteration greatly reduces refusals but does not guarantee none, and it can lower accuracy. These builds have no safety tuning to fall back on, so check their output before running it.
+The three Uncensored models are community abliterated builds published by huihui_ai. Their weights were edited to suppress refusals, for security research on systems you own or are authorized to test. The app adds no content filter to any chat model. Studio checks images and video as described [above](#concurrent-chat-and-local-media-preview). Abliteration greatly reduces refusals but does not guarantee none, and it can lower accuracy. These builds have no safety tuning to fall back on, so check their output before running it.
 
 ## Model manager
 

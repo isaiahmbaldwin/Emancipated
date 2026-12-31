@@ -245,6 +245,14 @@ impl Studio {
         });
         st
     }
+    #[cfg(test)]
+    pub fn ask_import(&mut self, path: &str) {
+        self.import = Some(path.into());
+        self.confirm = Some("import");
+        self.result = None;
+        self.prompt.clear();
+        self.status.clear();
+    }
     fn video(&self, j: usize) -> bool {
         self.cat[j]["video"].as_bool().unwrap_or(j % 2 == 1)
     }
@@ -499,7 +507,8 @@ impl Studio {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
         let busy = self.busy();
-        let installed = ready_runtime();
+        // Only a working runtime can have answered with the model list.
+        let installed = ready_runtime() || self.info["ready"].is_array();
         ui.horizontal(|ui| {
             let (mark, _) = ui.allocate_exact_size(vec2(24., 32.), Sense::hover());
             glyph(ui.painter(), mark.center(), Glyph::Studio, c.accent);

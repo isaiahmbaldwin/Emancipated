@@ -118,6 +118,7 @@ fn paint(
 
 struct Stage {
     ctx: Context,
+    textures: HashMap<TextureId, Pixels>,
     app: App,
     // Kept so that nothing the app asks for is ever answered.
     _jobs: mpsc::Receiver<Job>,
@@ -146,13 +147,13 @@ impl Stage {
         apply_theme(&ctx, light, app.pal().accent);
         Self {
             ctx,
+            textures: HashMap::new(),
             app,
             _jobs: jobs,
             _replies: replies,
         }
     }
     fn shoot(&mut self, name: &str, size: Vec2, draw: impl Fn(&mut App, &Context)) {
-        let mut textures = HashMap::new();
         let bg = self.app.pal().page;
         for frame in 0..30 {
             let raw = RawInput {
@@ -173,7 +174,7 @@ impl Stage {
             };
             let px = paint(
                 &self.ctx,
-                &mut textures,
+                &mut self.textures,
                 out,
                 if last { size } else { Vec2::ZERO },
                 bg,
@@ -206,7 +207,6 @@ fn turn(user: &str, answer: &str) -> Turn {
         answer: answer.into(),
         model: 1,
         effort: 1,
-        speed: 46.2,
         ..Default::default()
     }
 }
@@ -263,7 +263,7 @@ fn chats() -> Vec<Chat> {
             0,
             vec![turn(
                 "Plan three relaxed days in Lisbon in May. I like food, viewpoints and trams.",
-                "Here is an easy plan with one main area a day, so you never rush.\n\n| Day | Morning | Afternoon | Evening |\n| --- | --- | --- | --- |\n| 1 | Alfama on foot | Tram 28, São Jorge Castle | Fado and grilled fish |\n| 2 | Belém Tower | Pastéis de nata, MAAT | Sunset by the river |\n| 3 | Time Out Market | LX Factory | Miradouro da Senhora do Monte |\n\n### Good to know\n\n- **Trams:** ride the 28 before 9 am, when it is quiet.\n- **Weather:** May is usually mild and dry. Bring a light layer.\n- **Shoes:** the hills are steep and the stones are smooth.\n\nWould you like restaurant ideas near each stop?",
+                "Here is an easy plan with one main area a day, so you never rush.\n\n- **Day 1, Alfama:** a slow walk uphill, São Jorge Castle, then grilled fish and fado.\n- **Day 2, Belém:** the tower early, warm pastéis de nata, sunset by the river.\n- **Day 3, markets:** Time Out Market, LX Factory, then Miradouro da Senhora do Monte.\n\n### Good to know\n\n- **Trams:** ride the 28 before 9 am, when it is quiet.\n- **Weather:** May is usually mild and dry. Bring a light layer.\n- **Shoes:** the hills are steep and the stones are smooth.\n\nWould you like restaurant ideas near each stop?",
             )],
         ),
         chat(
@@ -272,7 +272,7 @@ fn chats() -> Vec<Chat> {
             0,
             vec![turn(
                 "Make this shorter: count how often each word appears in a string, in Rust.",
-                "The entry API does the lookup and the insert in one step:\n\n```rust\nuse std::collections::HashMap;\n\nfn count(text: &str) -> HashMap<String, usize> {\n    let mut seen = HashMap::new();\n    for word in text.split_whitespace() {\n        *seen.entry(word.to_lowercase()).or_insert(0) += 1;\n    }\n    seen\n}\n```\n\n**Why it works**\n\n1. `split_whitespace` skips repeated spaces and line breaks.\n2. `to_lowercase` makes *The* and *the* the same word.\n3. `or_insert(0)` starts new words at zero before adding one.\n\nIt runs in linear time and reads the text only once.",
+                "The entry API does the lookup and the insert in one step:\n\n```rust\nuse std::collections::HashMap;\n\nfn count(text: &str) -> HashMap<String, usize> {\n    let mut seen = HashMap::new();\n    for word in text.split_whitespace() {\n        *seen.entry(word.to_lowercase()).or_insert(0) += 1;\n    }\n    seen\n}\n```\n\n**Why it works**\n\n1. `split_whitespace` skips repeated spaces and line breaks.\n2. `to_lowercase` counts \"The\" and \"the\" as one word.\n3. `or_insert(0)` starts new words at zero before adding one.\n\nIt runs in linear time and reads the text only once.",
             )],
         ),
         photos,
@@ -332,16 +332,22 @@ fn readme_pictures() {
             5,
             [832, 480],
             81,
-            "A red sailboat glides across a calm bay at sunrise, gentle waves",
+            "A golden retriever puppy runs across a sunny beach toward the camera, waves rolling behind it",
         ),
     ] {
         let rgba = std::fs::read(folder_out().join(format!("{name}-source.rgba"))).unwrap();
         s.app.studio = Some(studio::Studio::staged(index, prompt, rgba, size, count));
         s.window(name);
     }
+    s.app
+        .studio
+        .as_mut()
+        .unwrap()
+        .ask_import(r"C:\Demo\watercolor-style.safetensors");
+    s.window("import");
     s.app.studio = None;
 
-    // Freebird's bar as it looks at work. The desktop behind it is drawn by tools/readme_pictures.py.
+    // Freebird's bar as it looks at work. The desktop behind it is drawn by docs/readme_pictures.py.
     s.app.data.brain = LOCAL + 1;
     s.app.free = Some(Free {
         talk: None,
@@ -355,7 +361,7 @@ fn readme_pictures() {
         ),
         status: String::new(),
         asking: false,
-        busy: true,
+        busy: false,
         old: None,
         previous_size: Vec2::ZERO,
         region: None,
@@ -363,6 +369,7 @@ fn readme_pictures() {
         original_small: 0,
         draft: String::new(),
     });
+    s.app.input = "How do I crop?".into();
     s.shoot("freebird", BAR, |a, ctx| {
         CentralPanel::default()
             .frame(Frame::NONE)
