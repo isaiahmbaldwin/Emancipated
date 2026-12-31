@@ -149,14 +149,14 @@ void render(HWND h) {
                     tile.AddArc(r.GetRight()-d, r.GetBottom()-d, d, d, 0.f, 90.f);
                     tile.AddArc(r.X, r.GetBottom()-d, d, d, 90.f, 90.f);
                     tile.CloseFigure();
-                    SolidBrush glass(light ? Color(248,250,249,254) : Color(246,27,25,35));
-                    SolidBrush purple(light ? Color(255,93,46,174) : Color(255,200,165,255));
-                    Pen edge(light ? Color(145,153,133,184) : Color(132,123,105,150), z);
+                    SolidBrush glass(light ? Color(250,255,255,255) : Color(248,21,21,25));
+                    SolidBrush accent(light ? Color(255,185,75,5) : Color(255,255,122,26));
+                    Pen edge(light ? Color(215,201,201,195) : Color(220,58,58,67), z);
                     g.FillPath(&glass, &tile);
                     g.DrawPath(&edge, &tile);
-                    g.FillEllipse(&purple, r.X+17*z, r.Y+16*z, 6*z, 6*z);
+                    g.FillEllipse(&accent, r.X+17*z, r.Y+16*z, 6*z, 6*z);
                     g.DrawString(s.kind==4 ? L"Freebird asks" : L"Freebird", -1, &head,
-                        PointF(r.X+28*z,r.Y+11*z), &purple);
+                        PointF(r.X+28*z,r.Y+11*z), &accent);
                     g.DrawString(s.text.c_str(), -1, &body, RectF(r.X+15*z, r.Y+33*z,
                         r.Width-28*z, p.text.Height+4*z), nullptr, light ? &dark : &white);
                     continue;

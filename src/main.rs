@@ -912,14 +912,10 @@ impl App {
                 .any(|w| matches!(w, "open" | "launch" | "start" | "brace" | "brave"))
         {
             self.mic = None;
-            if !self.input.is_empty() {
-                self.input.push(' ');
-            }
-            self.input.push_str(&corrected);
-            self.focus = true;
-            if let Some(f) = self.free.as_mut() {
-                f.status = "Review text".into();
-            }
+            // Never insert unconfirmed speech into a draft or dispatch it as an action.
+            self.notice = "Mic off · Please rephrase or type your request.".into();
+            #[cfg(not(test))]
+            desktop::note(&self.notice);
         } else {
             self.tell_freebird(&t);
         }
@@ -950,6 +946,10 @@ impl App {
                 }
                 voice::Event::Error(e) => {
                     self.mic = None;
+                    #[cfg(not(test))]
+                    if self.free.is_some() {
+                        desktop::note(&e);
+                    }
                     self.notice = e;
                 }
                 voice::Event::Done => {
@@ -1379,7 +1379,7 @@ impl App {
         if std::mem::take(&mut self.voice_start) || chat {
             self.toggle_mic(ctx);
         }
-        self.focus = true;
+        self.focus = !chat;
         for c in [
             ViewportCommand::Maximized(false),
             ViewportCommand::Title("Freebird · Emancipated".into()),
@@ -1514,10 +1514,12 @@ impl App {
         let proposal = free.proposal;
         let chat = free.talk.is_some();
         let local = chat || self.data.brain >= LOCAL;
-        let tint = if local { c.accent } else { c.iris };
+        let tint = c.accent;
         let mic = self.mic.is_some();
         let status = if asking {
             "Approval"
+        } else if mic && busy && chat {
+            "Muted during reply"
         } else if mic && busy {
             "Mic on · Busy"
         } else if mic {
@@ -1599,8 +1601,10 @@ impl App {
                 "Starting"
             } else if mic {
                 "Mic on"
+            } else if chat {
+                "Mic off"
             } else if busy {
-                "Working"
+                "Busy"
             } else if free.status.is_empty() && !local {
                 "Cloud"
             } else {
@@ -1609,7 +1613,7 @@ impl App {
             p.circle_filled(
                 area.left_center() + vec2(8., 0.),
                 3.,
-                if mic { c.down } else { tint },
+                if mic && !(chat && busy) { c.down } else { tint },
             );
             ink_text(
                 &p.with_clip_rect(area),
@@ -1780,17 +1784,9 @@ impl App {
         let enter = ctx.memory(|m| m.has_focus(id))
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         let hint = if !self.notice.is_empty() {
-            &self.notice
-        } else if chat && busy {
-            "Replying…"
-        } else if self.mic.as_ref().is_some_and(|m| m.state() == State::Decoding) {
-            "Checking speech…"
-        } else if chat && mic {
-            "Listening · local chat"
+            self.notice.as_str()
         } else if chat {
-            "Local chat · mic off"
-        } else if mic {
-            "Listening…"
+            "Type a message"
         } else if busy {
             "Add a follow-up…"
         } else {
@@ -1831,7 +1827,7 @@ impl App {
             "Send task"
         });
         hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Send Freebird task"));
-        let can_send = !(chat && busy);
+        let can_send = !(chat && busy) && !self.input.trim().is_empty();
         round_action(&p, &hit, Glyph::Send, can_send, c);
         if can_send && (hit.clicked() || enter) {
             let task = std::mem::take(&mut self.input);
@@ -1884,7 +1880,7 @@ impl App {
             ui.label(text(
                 "Desktop mode is paused. Turn hands-free chat off to use Claude, GPT or another desktop model.",
                 14.,
-                c.iris,
+                c.dim,
             ));
             return;
         }
@@ -2065,7 +2061,11 @@ impl App {
         .into_iter()
         .enumerate()
         {
-            let row = rect(x + 9., y + 63. + i as f32 * 40., w - 18., 36.);
+            if i == 1 && self.data.hide_studio {
+                continue;
+            }
+            let slot = if i == 2 && self.data.hide_studio { 1 } else { i };
+            let row = rect(x + 9., y + 63. + slot as f32 * 40., w - 18., 36.);
             let hit = mouse(ui, ("nav", i), row);
             let disabled = i == 2 && (private || self.studio.is_some())
                 || self.studio.as_ref().is_some_and(|s| s.busy());
@@ -2128,6 +2128,7 @@ impl App {
                 }
             }
         }
+        let y = if self.data.hide_studio { y - 40. } else { y };
         p.hline((x + 18.)..=(x + w - 18.), y + 194., grid);
         let bottom = r.bottom() - 104.;
         p.hline(r.x_range(), bottom, edge);
@@ -2410,12 +2411,16 @@ impl App {
         .into_iter()
         .enumerate()
         {
+            if i == 1 && self.data.hide_studio {
+                continue;
+            }
+            let slot = if i == 2 && self.data.hide_studio { 1 } else { i };
             let center = pos2(
                 mark.x,
                 if i == 3 {
                     r.bottom() - 26.
                 } else {
-                    r.top() + 82. + i as f32 * 44.
+                    r.top() + 82. + slot as f32 * 44.
                 },
             );
             let area = Rect::from_center_size(center, vec2(40., 40.));
@@ -2471,7 +2476,8 @@ impl App {
     }
 
     fn open_studio(&mut self) {
-        if self.preparing.is_some()
+        if self.data.hide_studio
+            || self.preparing.is_some()
             || self.studio.is_some()
             || self.free.is_some()
             || self.dialog.is_some()
@@ -3858,6 +3864,18 @@ impl App {
                 }
                 ui.add_space(10.);
                     if self.private.is_none(){
+                        let mut show = !self.data.hide_studio;
+                        ui.add_enabled_ui(self.studio.is_none() && self.preparing.is_none(), |ui| {
+                            if preference(ui, &mut show, "Show Studio", c) {
+                                self.data.hide_studio = !show;
+                                self.save();
+                            }
+                        });
+                        ui.label(text(if self.studio.is_some() || self.preparing.is_some() {
+                            "Leave Studio to change this setting."
+                        } else {
+                            "Hiding Studio keeps your models and settings on this PC."
+                        }, 13., c.dim));
                         ui.add_space(5.);ui.label(text("Your name",15.,c.ink).font(ui_font(15.)));
                         if ui.add(field(&mut self.data.nickname,"What should the AI call you?",1,c).char_limit(40)).changed(){self.save();}
                         ui.label(text("Models you use can see this name, including Claude and GPT. Leave blank to omit it.",13.,c.dim));
@@ -3929,7 +3947,7 @@ self.connections(ui,c);}
                     ui.label(text("8,192 tokens per request. Older exchanges are omitted when necessary. The model unloads after 3 minutes idle.",14.,c.dim));
                     self.erase_button(ui,c);
 }
-              _=>{ui.label(text("Help",18.,c.ink).font(title(18.)));ui.label("Hold Alt to see shortcuts. Alt+B opens Freebird. With hands-free chat enabled, it starts the microphone immediately. Open Studio from the sidebar. Install the optional local runtime, then choose Image or Video. Export to keep a preview."); guide(ui,c);}
+              _=>{ui.label(text("Help",18.,c.ink).font(title(18.)));ui.label("Hold Alt to see shortcuts. Alt+B opens Freebird. With hands-free chat enabled, it starts the microphone immediately."); if !self.data.hide_studio {ui.label("Open Studio from the sidebar. Install the optional local runtime, then choose Image or Video. Export to keep a preview.");} guide(ui,c);}
              });
             });
         });
@@ -4741,6 +4759,7 @@ impl eframe::App for App {
         }
         if self.dialog.is_none()
             && self.free.is_none()
+            && !self.data.hide_studio
             && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::S))
         {
             self.open_studio();
@@ -4914,6 +4933,16 @@ mod privacy {
             let _ = fs::remove_file(dir.join(name));
         }
         let _ = fs::remove_dir(dir);
+    }
+    #[test]
+    fn hidden_studio_keeps_draft_and_cannot_start() {
+        let (tx, jobs) = mpsc::channel();
+        let mut app = App::with_channels(std::env::temp_dir().join("studio-hidden-fixture"), tx, mpsc::channel().1);
+        app.data.hide_studio = true;
+        app.input = "keep me".into();
+        app.open_studio();
+        assert!(app.studio.is_none() && app.preparing.is_none() && jobs.try_recv().is_err());
+        assert_eq!(app.input, "keep me");
     }
     #[test]
     fn sidebar_studio_requests_one_release_without_sending_a_draft() {
@@ -5117,8 +5146,9 @@ mod privacy {
         }
         assert!(app.free.as_ref().unwrap().proposal.is_none());
         app.data.brave_alias = false;
+        app.input = "typed independently".into();
         app.spoken_task("Open brace.".into());
-        assert_eq!(app.input, "Open brace.");
+        assert_eq!(app.input, "typed independently");
         assert!(!app.free.as_ref().unwrap().busy);
         app.input.clear();
         app.spoken_task("Please start the calculator.".into());
@@ -5126,7 +5156,7 @@ mod privacy {
         app.spoken_task("Cancel.".into());
         assert!(app.free.as_ref().unwrap().proposal.is_none());
         app.spoken_task("Do not open Brave.".into());
-        assert_eq!(app.input, "Do not open Brave.");
+        assert!(app.input.is_empty());
         assert!(!app.free.as_ref().unwrap().busy);
         app.input = "session only".into();
         for pressed in [false, true, false] {
@@ -5389,6 +5419,10 @@ mod privacy {
         click(&mut app, "Help");
         assert_eq!(app.settings_tab, 5);
         click(&mut app, "General");
+        click(&mut app, "Show Studio");
+        assert!(app.data.hide_studio);
+        click(&mut app, "Show Studio");
+        assert!(!app.data.hide_studio);
         click(&mut app, "Memory and skills");
         assert!(app.dialog == Some(Dialog::Memory));
         // The newest skill is listed first.

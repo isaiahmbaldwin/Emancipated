@@ -96,6 +96,7 @@ impl App {
     }
     pub(super) fn send_talk(&mut self, question: &str) {
         let Some(index) = self.voice_model() else {
+            self.notice = "Local model unavailable.".into();
             return;
         };
         let spec = self.spec(index);
@@ -107,7 +108,7 @@ impl App {
         let mut msgs = talk.history.clone();
         msgs.push(engine::Msg::new(engine::Role::User, question));
         let mut system = String::from(
-            "Answer the spoken question directly in one or two short plain sentences. You cannot see the screen or perform actions. Ask for clarification if unclear.",
+            "Give only the answer in one or two short sentences. Omit progress updates. You cannot see the screen or perform actions. Ask for clarification if unclear.",
         );
         if self.data.free_personal {
             let mut prefs = Learned::default();
@@ -133,14 +134,14 @@ impl App {
             direct: Some(engine::Direct { system, msgs, out }),
         };
         if self.tx.send(job).is_err() {
-            free.status = "Offline".into();
+            self.notice = "Local model offline.".into();
             return;
         }
         if let Some(m) = &self.mic {
             m.mute(true);
         }
         free.busy = true;
-        free.status = "Replying".into();
+        free.status.clear();
         talk.active = Some(Pending {
             cancel,
             rx,
@@ -201,7 +202,7 @@ impl App {
         } else if p.dirty
             && !p.answer.trim().is_empty()
             && p.last
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(65))
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(33))
         {
             #[cfg(not(test))]
             desktop::note(&engine::cap(p.answer.clone(), 800));
@@ -343,6 +344,7 @@ mod tests {
         assert_eq!(app.freebird_target(), Some(LOCAL + 4));
         app.spoken_task("Um.".into());
         assert!(jobs.try_recv().is_err());
+        app.input = "typing, not speaking".into();
         app.spoken_task("What color is a lemon?".into());
         let job = jobs.try_recv().unwrap();
         assert!(!job.keep && job.cloud.is_none() && job.tools.is_none() && job.turns.is_empty());
@@ -350,7 +352,7 @@ mod tests {
             job.direct.as_ref().unwrap().msgs.last().unwrap().text,
             "What color is a lemon?"
         );
-        assert!(app.input.is_empty());
+        assert_eq!(app.input, "typing, not speaking");
         app.spoken_task("What color is a lemon?".into());
         assert!(jobs.try_recv().is_err());
         let direct = job.direct.as_ref().unwrap();
@@ -359,6 +361,7 @@ mod tests {
         app.poll_talk(&ctx);
         let f = app.free.as_ref().unwrap();
         assert!(!f.busy && f.talk.as_ref().unwrap().history[1].text == "Yellow.");
+        assert_eq!(app.input, "typing, not speaking");
         app.spoken_task("Please repeat.".into());
         let followup = jobs.try_recv().unwrap();
         assert_eq!(followup.direct.as_ref().unwrap().msgs[1].text, "Yellow.");

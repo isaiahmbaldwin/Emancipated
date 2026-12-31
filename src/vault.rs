@@ -23,6 +23,8 @@ pub struct Library {
     #[serde(default)]
     pub free_voice: bool,
     #[serde(default)]
+    pub hide_studio: bool,
+    #[serde(default)]
     pub voice_chat_file: Option<String>,
     #[serde(default)]
     pub free_personal: bool,
@@ -182,6 +184,8 @@ mod tests {
         l.memory = "secret sample".into();
         l.vocabulary = "pasivity|Passivity|pass iv ity".into();
         l.brave_alias = true;
+        assert!(!l.hide_studio);
+        l.hide_studio = true;
         l.free_voice = true;
         l.voice_chat_file = Some("fixture.gguf".into());
         l.examples = "garden => prefer blue".into();
@@ -202,6 +206,7 @@ mod tests {
         let (v, mut restored) = Vault::open(&path).unwrap();
         assert_eq!(restored.memory, "secret sample");
         assert!(restored.brave_alias && restored.free_personal);
+        assert!(restored.hide_studio);
         assert!(restored.free_voice && restored.voice_chat_file.as_deref() == Some("fixture.gguf"));
         assert_eq!(
             crate::voice::correct("pasivity", &restored.vocabulary, false),
