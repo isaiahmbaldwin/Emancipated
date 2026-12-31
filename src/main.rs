@@ -42,7 +42,6 @@ enum Dialog {
     Connect,
     Voice,
     Voices,
-    Help,
     Freebird,
     // A learned skill to edit.
     Skill(usize),
@@ -84,11 +83,13 @@ extern "C" fn summon() {
 }
 mod reader;
 mod streams;
+mod studio;
 struct App {
+    settings_tab: usize,
     reader: reader::Reader,
     dict_edit: String,
     example_edit: String,
-    studio: Option<std::process::Child>,
+    studio: Option<studio::Studio>,
     preparing: Option<mpsc::Receiver<Reply>>,
 
     routed: bool,
@@ -226,6 +227,7 @@ impl App {
             streams: Default::default(),
             next_id,
             studio: None,
+            settings_tab: 0,
             reader: Default::default(),
             dict_edit: data.vocabulary.clone(),
             example_edit: data.examples.clone(),
@@ -479,6 +481,13 @@ impl App {
         self.focus = true;
     }
     fn switch(&mut self, ctx: &Context, private: bool, index: Option<usize>) {
+        if let Some(st) = self.studio.as_mut() {
+            if st.busy() {
+                return;
+            }
+            st.clear(ctx);
+            self.studio = None;
+        }
         if self.busy && (!self.streaming() || private) {
             return;
         }
@@ -1179,6 +1188,9 @@ impl App {
         }
     }
     fn open_freebird(&mut self, _ctx: &Context) {
+        if self.studio.is_some() {
+            return;
+        }
         if self.busy || self.mic.is_some() || self.voice.is_some() || !self.streams.is_empty() {
             self.notice = "Finish active chats before launching Freebird.".into();
             return;
@@ -1570,7 +1582,8 @@ impl App {
         let ctx = ui.ctx().clone();
         let (x, y, w) = (r.left(), r.top(), r.width());
         let private = self.private.is_some();
-        let edge = Stroke::new(1.0_f32, c.edge);
+        p.rect_filled(r, 0, c.card.gamma_multiply(0.62));
+        let edge = Stroke::new(1.0_f32, c.edge.gamma_multiply(0.54));
         let grid = Stroke::new(1.0_f32, c.grid);
         p.vline(r.right(), r.y_range(), edge);
         let home = mouse(ui, "home", rect(x, y, w - 46., 60.)).on_hover_text("New chat");
@@ -1614,55 +1627,77 @@ impl App {
             } else {
                 "New chat"
             },
+            "Studio",
             "Freebird",
         ]
         .into_iter()
         .enumerate()
         {
-            let row = rect(x, y + 60. + i as f32 * 43., w, 43.);
+            let row = rect(x + 9., y + 63. + i as f32 * 41., w - 18., 38.);
             let hit = mouse(ui, ("nav", i), row);
-            let active = i == 0 && self.active.is_none();
-            let disabled = i == 1 && private;
-            p.hline(row.x_range(), row.top(), grid);
-            if active {
-                p.rect_filled(row, 0, c.pick);
-            } else if hit.hovered() && !disabled {
-                p.rect_filled(row, 0, c.soft);
+            let disabled = i == 2 && (private || self.studio.is_some())
+                || self.studio.as_ref().is_some_and(|s| s.busy());
+            let active = if self.studio.is_some() {
+                i == 1
+            } else {
+                i == 0 && self.active.is_none()
+            };
+            hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, !disabled, name));
+            let highlighted = hit.has_focus() || hit.hovered();
+            if active || highlighted && !disabled {
+                p.rect_filled(
+                    row,
+                    7,
+                    if active {
+                        c.pick.gamma_multiply(0.13)
+                    } else {
+                        c.fill.gamma_multiply(0.55)
+                    },
+                );
             }
-            let fg = if active {
-                Color32::BLACK
-            } else if disabled {
+            if hit.has_focus() {
+                p.rect_stroke(row, 7, Stroke::new(1.0_f32, c.accent), StrokeKind::Inside);
+            }
+            let color = if disabled {
                 c.dim
-            } else if hit.hovered() {
+            } else if active || highlighted {
                 c.accent
             } else {
                 c.ink
             };
+            if i < 2 {
+                glyph(
+                    &p,
+                    row.left_center() + vec2(18., 0.),
+                    if i == 0 { Glyph::New } else { Glyph::Studio },
+                    color,
+                );
+            }
             p.text(
-                row.left_center() + vec2(18., 0.),
+                row.left_center() + vec2(36., 0.),
                 Align2::LEFT_CENTER,
                 name,
-                ui_font(14.),
-                fg,
+                ui_font(15.),
+                color,
             );
-            if i != 1 {
+            if i < 2 && w >= 230. {
                 p.text(
-                    row.right_center() - vec2(19., 0.),
+                    row.right_center() - vec2(10., 0.),
                     Align2::RIGHT_CENTER,
-                    "+",
-                    ui_font(18.),
-                    if active { fg } else { c.dim },
+                    if i == 0 { "Ctrl+N" } else { "Ctrl+Shift+S" },
+                    FontId::proportional(12.),
+                    c.dim,
                 );
             }
             if hit.clicked() && !disabled {
-                if i == 0 {
-                    self.switch(&ctx, private, None);
-                } else {
-                    self.open_freebird(&ctx);
+                match i {
+                    0 => self.switch(&ctx, private, None),
+                    1 => self.open_studio(),
+                    _ => self.open_freebird(&ctx),
                 }
             }
         }
-        p.hline(r.x_range(), y + 146., edge);
+        p.hline((x + 18.)..=(x + w - 18.), y + 194., grid);
         let bottom = r.bottom() - 94.;
         p.hline(r.x_range(), bottom, edge);
         let dot = pos2(x + 22., bottom + 25.);
@@ -1686,43 +1721,32 @@ impl App {
             c.dim,
         );
         p.hline(r.x_range(), r.bottom() - 44., edge);
-        for i in 1..3 {
-            p.vline(x + i as f32 * w / 3., (r.bottom() - 44.)..=r.bottom(), grid);
-        }
-        let light = self.data.light;
-        for (i, tip) in [
+        let settings = rect(x + 9., r.bottom() - 42., w - 18., 38.);
+        let hit = mouse(ui, "settings", settings);
+        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Settings"));
+        let ink = if hit.hovered() || hit.has_focus() {
+            p.rect_filled(settings, 7, c.soft);
+            c.accent
+        } else {
+            c.ink
+        };
+        glyph(
+            &p,
+            settings.left_center() + vec2(18., 0.),
+            Glyph::Settings,
+            ink,
+        );
+        p.text(
+            settings.left_center() + vec2(36., 0.),
+            Align2::LEFT_CENTER,
             "Settings",
-            "Help",
-            if light { "Dark colors" } else { "Light colors" },
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let b = rect(x + i as f32 * w / 3., r.bottom() - 44., w / 3., 44.);
-            let resp = mouse(ui, ("base", i), b).on_hover_text(tip);
-            let color = if resp.hovered() { c.accent } else { c.dim };
-            match i {
-                0 => gear(&p, b.center(), color),
-                1 => {
-                    p.circle_stroke(b.center(), 8., Stroke::new(1.4_f32, color));
-                    p.text(b.center(), Align2::CENTER_CENTER, "?", ui_font(12.), color);
-                }
-                _ if light => moon(&p, b.center(), color),
-                _ => sun(&p, b.center(), color),
-            }
-            if resp.clicked() {
-                match i {
-                    0 => self.dialog = Some(Dialog::Settings),
-                    1 => self.dialog = Some(Dialog::Help),
-                    _ => {
-                        self.data.light = !light;
-                        apply_theme(&ctx, self.data.light, self.pal().accent);
-                        self.save();
-                    }
-                }
-            }
+            ui_font(15.),
+            ink,
+        );
+        if hit.clicked() {
+            self.dialog = Some(Dialog::Settings);
         }
-        let label = pos2(x + 18., y + 175.);
+        let label = pos2(x + 18., y + 220.);
         if private {
             p.text(
                 label,
@@ -1734,7 +1758,7 @@ impl App {
             let mut pane = box_ui(
                 ui,
                 "temporary",
-                rect(x + 18., y + 200., w - 36., bottom - y - 202.),
+                rect(x + 18., y + 244., w - 36., bottom - y - 246.),
             );
             pane.label(text(
                 "History, memory and clipboard copying are off.",
@@ -1744,8 +1768,8 @@ impl App {
             pane.label(text("Starting another chat, leaving incognito or closing the app discards this session.",13.,c.dim));
             return;
         }
-        let search = rect(x + 18., y + 162., w - 36., 35.);
-        p.rect_filled(search, 0, c.card);
+        let search = rect(x + 18., y + 210., w - 36., 35.);
+        p.rect_filled(search, 7, c.soft.gamma_multiply(0.72));
         let sc = search.left_center() + vec2(15., -1.);
         p.circle_stroke(sc, 5., Stroke::new(1.3_f32, c.dim));
         p.line_segment(
@@ -1759,14 +1783,18 @@ impl App {
                 .font(FontId::proportional(13.))
                 .hint_text(text("Search chats", 13., c.dim)),
         );
-        outline(
-            &p,
+        p.rect_stroke(
             search,
-            if response.has_focus() {
-                c.accent
-            } else {
-                c.edge
-            },
+            7,
+            Stroke::new(
+                1.0_f32,
+                if response.has_focus() {
+                    c.accent
+                } else {
+                    c.edge.gamma_multiply(0.52)
+                },
+            ),
+            StrokeKind::Inside,
         );
         if !self.filter.is_empty() {
             let clear = rect(search.right() - 28., search.top(), 28., 35.);
@@ -1781,7 +1809,7 @@ impl App {
                 self.filter.clear();
             }
         }
-        let mut area = box_ui(ui, "history", rect(x, y + 205., w, bottom - y - 209.));
+        let mut area = box_ui(ui, "history", rect(x, y + 253., w, bottom - y - 257.));
         let q = self.filter.to_lowercase();
         let has = |s: &str| s.to_lowercase().contains(&q);
         let open = self.project().map(|p| p.id);
@@ -1791,7 +1819,14 @@ impl App {
             ui.spacing_mut().item_spacing.y = 0.;
             let mut chat = |ui: &mut Ui, i: usize, inset: f32| {
                 let chat = &self.data.chats[i];
-                let row = list_row(ui, w, inset, &chat.title, self.active == Some(i), c);
+                let row = list_row(
+                    ui,
+                    w,
+                    inset,
+                    &chat.title,
+                    self.studio.is_none() && self.active == Some(i),
+                    c,
+                );
                 row.context_menu(|ui| {
                     for (label, d) in [("Rename", Dialog::Rename), ("Delete", Dialog::Delete)] {
                         if ui.button(label).clicked() {
@@ -1922,49 +1957,64 @@ impl App {
         {
             self.switch(ui.ctx(), self.private.is_some(), None);
         }
+        let studio = control(
+            ui,
+            "rail-studio",
+            rect(r.left() + 3., r.top() + 120., r.width() - 6., 36.),
+            "Studio",
+            c,
+        )
+        .on_hover_text("Studio · Ctrl+Shift+S");
+        studio.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Studio"));
+        if studio.clicked() {
+            self.open_studio();
+        }
     }
 
+    fn open_studio(&mut self) {
+        if self.preparing.is_some()
+            || self.studio.is_some()
+            || self.free.is_some()
+            || self.dialog.is_some()
+        {
+            return;
+        }
+        if self.busy
+            || !self.streams.is_empty()
+            || self.voice.is_some()
+            || self.mic.is_some()
+            || self.learning.is_some()
+            || self.naming.is_some()
+        {
+            self.notice = "Wait for active chats or speech to finish before opening Studio.".into();
+        } else {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let mut spec = self.spec(0);
+            spec.file.clear();
+            if self
+                .tx
+                .send(Job {
+                    route: Some(tx),
+                    turns: vec![],
+                    call: false,
+                    keep: false,
+                    memory: String::new(),
+                    aside: String::new(),
+                    spec,
+                    stop: Default::default(),
+                    tools: None,
+                    direct: None,
+                    cloud: None,
+                })
+                .is_ok()
+            {
+                self.preparing = Some(rx);
+            }
+        }
+    }
     fn bar(&mut self, ui: &mut Ui, r: Rect) {
         let c = self.pal();
         let y = r.top();
-        if control(ui, "studio", rect(r.left(), y, 92., 38.), "Studio", c)
-            .on_hover_text("Local image and video generation")
-            .clicked()
-        {
-            if self.busy
-                || !self.streams.is_empty()
-                || self.voice.is_some()
-                || self.mic.is_some()
-                || self.learning.is_some()
-                || self.naming.is_some()
-            {
-                self.notice =
-                    "Wait for active chats or speech to finish before opening Studio.".into();
-            } else {
-                let (tx, rx) = mpsc::sync_channel(1);
-                let mut spec = self.spec(0);
-                spec.file.clear();
-                if self
-                    .tx
-                    .send(Job {
-                        route: Some(tx),
-                        turns: vec![],
-                        call: false,
-                        keep: false,
-                        memory: String::new(),
-                        aside: String::new(),
-                        spec,
-                        stop: Default::default(),
-                        tools: None,
-                        direct: None,
-                        cloud: None,
-                    })
-                    .is_ok()
-                {
-                    self.preparing = Some(rx);
-                }
-            }
-        }
         // CHAT | AGENT, saved per chat.
         let agent = self.agent_mode();
         let p = ui.painter().clone();
@@ -1976,8 +2026,11 @@ impl App {
             } else {
                 "Chat: text only, no tools, no network"
             });
-            p.rect_filled(seg, 0, if on == agent { c.pick } else { c.page });
-            outline(&p, seg, if resp.hovered() { c.accent } else { c.edge });
+            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+            p.rect_filled(seg.shrink(1.), 8, if on == agent { c.pick } else { c.card });
+            if resp.hovered() || resp.has_focus() {
+                p.rect_stroke(seg, 8, Stroke::new(1.0_f32, c.accent), StrokeKind::Inside);
+            }
             p.text(
                 seg.center(),
                 Align2::CENTER_CENTER,
@@ -1998,12 +2051,25 @@ impl App {
             "Talk out loud, like a phone call. Speech stays on this PC"
         });
         p.rect_filled(seg, 0, if on { c.pick } else { c.page });
-        outline(&p, seg, if resp.hovered() { c.accent } else { c.edge });
+        p.rect_stroke(
+            seg,
+            8,
+            Stroke::new(
+                1.0_f32,
+                if resp.hovered() || resp.has_focus() {
+                    c.accent
+                } else {
+                    c.edge
+                },
+            ),
+            StrokeKind::Inside,
+        );
         let color = match on {
             true => Color32::BLACK,
             false if resp.hovered() => c.accent,
             false => c.dim,
         };
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Voice call"));
         handset(&p, seg.center(), on, color);
         if resp.clicked() && !self.busy {
             self.toggle_voice(ui.ctx());
@@ -2012,6 +2078,7 @@ impl App {
         let toggle = rect(r.right() - 46., y, 46., 38.);
         p.rect_filled(toggle, 0, c.page);
         let resp = control(ui, "incog", toggle, "", c);
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Incognito"));
         let color = match private {
             true => Color32::BLACK,
             false if resp.hovered() => c.accent,
@@ -2045,13 +2112,26 @@ impl App {
         } else {
             "Dictate your message. Speech stays on this PC"
         });
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Dictation"));
         let hot = self.mic.as_ref().map(|m| (m.state(), m.level()));
         if let Some((_, level)) = hot {
             let level = ctx.animate_value_with_time(Id::new("mic-level"), level, 0.08);
             glow(&p, seg.center(), 24. + 26. * level, c.accent);
             p.rect_filled(seg, 0, c.pick);
         }
-        outline(&p, seg, if resp.hovered() { c.accent } else { c.edge });
+        p.rect_stroke(
+            seg,
+            8,
+            Stroke::new(
+                1.0_f32,
+                if resp.hovered() || resp.has_focus() {
+                    c.accent
+                } else {
+                    c.edge
+                },
+            ),
+            StrokeKind::Inside,
+        );
         let color = match hot {
             Some(_) => Color32::BLACK,
             None if resp.hovered() => c.accent,
@@ -2106,22 +2186,29 @@ impl App {
         let enter = self.dialog.is_none()
             && focused
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-        p.rect_filled(r, 0, c.card);
+        p.rect_filled(r.expand(4.), 18, c.soft.gamma_multiply(0.18));
+        p.rect_filled(r, 14, c.soft.gamma_multiply(0.82));
         if focused {
-            for i in 1..=6 {
-                outline(
-                    &p,
-                    r.expand(i as f32),
-                    Color32::from_rgba_unmultiplied(
-                        accent.r(),
-                        accent.g(),
-                        accent.b(),
-                        (7 - i) * 2,
-                    ),
-                );
-            }
+            p.rect_stroke(
+                r.expand(2.),
+                16,
+                Stroke::new(3.0_f32, accent.gamma_multiply(0.06)),
+                StrokeKind::Outside,
+            );
         }
-        outline(&p, r, if focused { accent } else { c.edge });
+        p.rect_stroke(
+            r,
+            14,
+            Stroke::new(
+                1.0_f32,
+                if focused {
+                    accent.gamma_multiply(0.63)
+                } else {
+                    c.edge
+                },
+            ),
+            StrokeKind::Inside,
+        );
         let mut area = box_ui(
             ui,
             "input",
@@ -2156,19 +2243,35 @@ impl App {
         // The model, shortened if its name does not fit beside the rest.
         let name = self.model_name(self.model);
         let size = |s: &str| p.layout_no_wrap(s.into(), ui_font(12.), c.ink).size().x;
-        let room =
-            r.width() - if self.streaming() { 132. } else { 0. } - if wide { 456. } else { 316. };
+        let room = r.width()
+            - 20.
+            - if self.streaming() { 132. } else { 0. }
+            - if wide { 456. } else { 316. };
         let mut shown = name.clone();
         while size(&shown) > room && shown.pop().is_some() {}
         if shown != name {
             shown.push('…');
         }
-        let model = rect(r.left() + 12., y - 15., size(&shown) + 38., 30.);
+        let model = rect(r.left() + 12., y - 15., size(&shown) + 58., 30.);
         let resp = mouse(ui, "models", model).on_hover_text("Choose the model");
         let color = if resp.hovered() { accent } else { c.ink };
-        outline(&p, model, if resp.hovered() { accent } else { c.edge });
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Choose model"));
+        p.rect_stroke(
+            model,
+            7,
+            Stroke::new(
+                1.0_f32,
+                if resp.hovered() || resp.has_focus() {
+                    accent
+                } else {
+                    c.edge
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        glyph(&p, model.left_center() + vec2(15., 0.), Glyph::Model, c.dim);
         p.text(
-            model.left_center() + vec2(10., 0.),
+            model.left_center() + vec2(30., 0.),
             Align2::LEFT_CENTER,
             shown,
             ui_font(12.),
@@ -2261,7 +2364,7 @@ impl App {
         });
         p.rect_filled(
             button,
-            0,
+            7,
             if self.busy {
                 c.down
             } else if send.hovered() {
@@ -2270,16 +2373,25 @@ impl App {
                 c.ink
             },
         );
+        let label = if self.busy { "Stop" } else { "Send" };
+        send.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+        let color = if send.hovered() || self.busy {
+            Color32::BLACK
+        } else {
+            c.page
+        };
+        glyph(
+            &p,
+            button.left_center() + vec2(15., 0.),
+            if self.busy { Glyph::Stop } else { Glyph::Send },
+            color,
+        );
         p.text(
-            button.center(),
+            button.center() + vec2(9., 0.),
             Align2::CENTER_CENTER,
-            if self.busy { "Stop" } else { "Send" },
-            ui_font(12.),
-            if send.hovered() || self.busy {
-                Color32::BLACK
-            } else {
-                c.page
-            },
+            label,
+            ui_font(13.),
+            color,
         );
         if self.busy {
             if send.clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -2469,26 +2581,20 @@ impl App {
                 for (i, t) in chat.turns.iter().enumerate() {
                     ui.push_id(i, |ui| {
                         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                            let bubble = Frame::new()
-                                .inner_margin(Margin::symmetric(16, 11))
-                                .fill(c.soft)
+                            Frame::new()
+                                .inner_margin(Margin::symmetric(19, 13))
+                                .corner_radius(14)
+                                .fill(c.fill.gamma_multiply(0.73))
                                 .show(ui, |ui| {
-                                    ui.set_max_width(r.width() * 0.78);
+                                    ui.set_max_width(r.width() * 0.74);
                                     ui.add(
                                         Label::new(text(&t.user, 16., c.ink))
                                             .wrap()
                                             .selectable(true),
                                     );
-                                })
-                                .response
-                                .rect;
-                            ui.painter().rect_filled(
-                                rect(bubble.right() - 3., bubble.top(), 3., bubble.height()),
-                                0,
-                                c.pick,
-                            );
+                                });
                         });
-                        ui.add_space(12.);
+                        ui.add_space(20.);
                         let last = i + 1 == chat.turns.len();
                         ui.horizontal(|ui| {
                             let (mark, _) = ui.allocate_exact_size(vec2(22., 24.), Sense::hover());
@@ -2526,7 +2632,7 @@ impl App {
                         if t.limited {
                             ui.label(text("Response limit reached. Ask to continue.", 13., c.dim));
                         }
-                        ui.add_space(4.);
+                        ui.add_space(10.);
                         ui.horizontal_wrapped(|ui| {
                             if self.private.is_none() && chip(ui, "Copy prompt").clicked() {
                                 ui.ctx().copy_text(t.user.clone());
@@ -2546,7 +2652,7 @@ impl App {
                                 }
                             }
                         });
-                        ui.add_space(26.);
+                        ui.add_space(34.);
                         seen += 1;
                     });
                 }
@@ -2572,7 +2678,7 @@ impl App {
             let talk = self.chat().is_some_and(|a| !a.turns.is_empty());
             code_rain(ui, r, if talk { 0.07 } else { 0.17 }, c.accent);
         }
-        let w = (r.width() - 64.).min(860.);
+        let w = (r.width() - 64.).min(798.);
         let x = r.center().x;
         let left = x - w / 2.;
         let top = r.top() + if r.height() < 700. { 24. } else { 40. };
@@ -2995,6 +3101,7 @@ impl App {
         let old = std::mem::take(&mut self.data);
         self.data = Library {
             light: old.light,
+            follow_system: old.follow_system,
             custom: old.custom,
             welcomed: true,
             ..Default::default()
@@ -3190,20 +3297,122 @@ impl App {
             ctx.request_repaint();
         });
     }
+    fn settings_page(&mut self, ui: &mut Ui, ctx: &Context, c: Palette, tall: f32) {
+        let height = tall.min(530.);
+        ui.horizontal_top(|ui|{
+            ui.allocate_ui_with_layout(vec2(145.,height),Layout::top_down(Align::Min),|ui|{
+               ui.spacing_mut().item_spacing.y=4.;
+               for (tab,(label,icon)) in [("General",Glyph::Settings),("Models",Glyph::Model),("Agent",Glyph::New),("Voice",Glyph::Mic),("Privacy",Glyph::Shield),("Help",Glyph::Help)].into_iter().enumerate(){
+                let (r,hit)=ui.allocate_exact_size(vec2(142.,38.),Sense::click());
+                hit.widget_info(||WidgetInfo::labeled(WidgetType::Button,true,label));
+                let selected=self.settings_tab==tab;
+                if selected||hit.hovered()||hit.has_focus(){ui.painter().rect_filled(r,7,if selected{c.pick.gamma_multiply(0.14)}else{c.soft});}
+                let color=if selected||hit.has_focus(){c.accent}else{c.ink};
+                glyph(ui.painter(),r.left_center()+vec2(19.,0.),icon,color);
+                ui.painter().text(r.left_center()+vec2(38.,0.),Align2::LEFT_CENTER,label,ui_font(15.),color);
+                if hit.on_hover_cursor(CursorIcon::PointingHand).clicked(){self.settings_tab=tab;}
+               }
+            });
+            ui.add_space(9.);
+            ui.vertical(|ui|{
+             ui.set_width(ui.available_width());
+             ScrollArea::vertical().id_salt(("section",self.settings_tab)).max_height(height).show(ui,|ui|match self.settings_tab{
+              0=>{
+                ui.label(text("Appearance",14.,c.accent).font(ui_font(14.)));
+                let mut mode=if self.data.follow_system{2}else{usize::from(self.data.light)};
+                let before=mode;
+                ui.horizontal(|ui|{
+                 for (i,name) in ["Dark","Light","System"].iter().enumerate(){
+                  if i==0 {let (r,_)=ui.allocate_exact_size(vec2(20.,28.),Sense::hover());if self.data.light{sun(ui.painter(),r.center(),c.dim)}else{moon(ui.painter(),r.center(),c.dim)}}
+                  ui.selectable_value(&mut mode,i,*name);
+                 }
+                });
+                if before!=mode{
+                    self.data.follow_system=mode==2;
+                    self.data.light=mode==1||mode==2&&ctx.input(|i|i.raw.system_theme==Some(Theme::Light));
+                    apply_theme(ctx,self.data.light,self.pal().accent);
+                    if mode==2{ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::SystemDefault));}
+                    self.save();
+                }
+                ui.add_space(10.);
+                    if self.private.is_none(){
+                        ui.label(text("Your name",12.,c.accent).font(ui_font(12.)));
+                        if ui.add(field(&mut self.data.nickname,"What should the AI call you?",1,c).char_limit(40)).changed(){self.save();}
+                        ui.label(text("Every model gets to know it, Claude and ChatGPT too. Leave it empty for no name.",13.,c.dim));
+                        ui.add_space(4.);
+                        ui.label(text("Memory",12.,c.accent).font(ui_font(12.)));
+                        if option(ui,false,"Memory and skills","See, change or delete everything it has learned about you and how to do things.",c){self.dialog=Some(Dialog::Memory);}
+                        ui.add_space(4.);
+                    }
+
+                if self.private.is_some(){ui.label("Leave incognito to edit saved preferences.");}
+              }
+              1=>{                    ui.label(text("Models",12.,c.accent).font(ui_font(12.)));
+                    if option(ui,false,"Manage models","Install, add or remove local models, or pick a Claude or ChatGPT model.",c){self.find_clouds();self.dialog=Some(Dialog::Models);}
+                    if option(ui,false,"Connect Claude and ChatGPT","Use the plans you already have. Install and sign in from here.",c){self.dialog=Some(Dialog::Connect);}
+                    ui.add_space(4.);
+self.connections(ui,c);}
+              2=>{                    ui.label(text("Agent actions",12.,c.accent).font(ui_font(12.)));
+                    if option(ui,!self.data.auto,"Confirm each action","Commands, file writes, web searches and page fetches wait for your approval. Recommended.",c){self.data.auto=false;self.always=false;self.save();}
+                    if option(ui,self.data.auto,"Autonomous","Agent mode acts without asking. A model can delete or overwrite files by mistake, and a web page it reads could mislead it. There is no undo.",c){self.data.auto=true;self.save();}
+                    ui.label(text("Applies to your next Agent message. Freebird keeps confirmation on. Chat mode never uses tools.",13.,c.dim));
+                    ui.add_space(4.);
+}
+              3=>{                    ui.label(text("Voice",12.,c.accent).font(ui_font(12.)));
+                    self.voices(ui,c);
+                    if self.private.is_none(){
+                        ui.label("Local vocabulary · one line per term");
+                        ui.label(text("Heard | Spelling | Pronunciation. Review corrected Freebird commands before sending.",13.,c.dim));
+                        ui.add(field(&mut self.dict_edit,"pasivity | Passivity | pass iv ity",3,c).char_limit(4096));
+                        for line in self.dict_edit.lines().take(3){
+                            if let Some(term)=line.split('|').nth(1){
+                                ui.label(format!("{} → {}",term.trim(),voice::correct(term.trim(),&self.dict_edit,true)));
+                            }
+                        }
+                        ui.label("Local examples · topic => preference or successful steps");
+                        ui.add(field(&mut self.example_edit,"One reviewed example per line. Avoid secrets.",3,c).char_limit(2000));
+                        ui.horizontal(|ui|{
+                            if ui.button("Save").clicked(){self.data.vocabulary=self.dict_edit.clone();self.data.examples=self.example_edit.clone();self.store();}
+                            if ui.button("Reset").clicked(){self.dict_edit.clear();self.example_edit.clear();self.data.vocabulary.clear();self.data.examples.clear();self.store();}
+                        });
+                        let enabled=&mut self.data.free_personal;
+                        if ui.checkbox(enabled,"Use reviewed examples in local Freebird").changed(){self.store();}
+                    }
+                    ui.add_space(4.);
+                    ui.label(text("Calls",12.,c.accent).font(ui_font(12.)));
+                    let push=self.data.push_to_talk;
+                    if option(ui,!push,"Hands-free","Just talk. Pause when you are done, and talk over a reply to interrupt it.",c){self.data.push_to_talk=false;}
+                    if option(ui,push,"Push to talk","The microphone records only while you hold F2 or the button.",c){self.data.push_to_talk=true;}
+                    if push!=self.data.push_to_talk{self.save();if self.voice.is_some(){self.start_voice(ctx);}}
+                    ui.add_space(4.);
+}
+              4=>{                    ui.label(text("About",12.,c.accent).font(ui_font(12.)));
+                    ui.label("Local models run in this process with no server and no telemetry. If you pick a Claude or ChatGPT model, your messages to it, and in Freebird your screen, go to that company under your own account. Otherwise the network is used only for downloads you start and for what Agent mode and Freebird do: web searches, page fetches and any command or app that goes online.");
+                    ui.label(text("Privacy",12.,c.accent).font(ui_font(12.)));
+                    ui.label("Regular chats and memory are encrypted for your Windows account in %LOCALAPPDATA%\\Emancipated.");
+                    ui.label(text("Other programs running as you may access saved data. Incognito skips the library. Windows paging, screen capture and crash dumps are outside the app’s control.",14.,c.dim));
+                    ui.label(text("8,192 tokens per request. Older exchanges are omitted when necessary. The model unloads after 3 minutes idle.",14.,c.dim));
+                    self.erase_button(ui,c);
+}
+              _=>{ui.label(text("Help",18.,c.ink).font(title(18.)));ui.label("Open Studio from the sidebar or press Ctrl+Shift+S. Install the optional local runtime, then choose Image or Video. Export to keep a preview."); guide(ui,c);}
+             });
+            });
+        });
+    }
     fn modal(&mut self, ctx: &Context, d: Dialog) {
         let c = self.pal();
         let mut close = false;
         // Each window its own size: one id would squeeze a list into the last question's.
         let id = Id::new(("dialog", std::mem::discriminant(&d)));
-        let popup=Modal::new(id).frame(Frame::new().fill(c.card).stroke(Stroke::new(1.0_f32,c.ink)).inner_margin(22)).show(ctx,|ui|{
+        let popup=Modal::new(id).frame(Frame::new().fill(c.card).corner_radius(12).stroke(Stroke::new(1.0_f32,c.edge)).inner_margin(22)).show(ctx,|ui|{
             // Lists get the room the window has. Questions stay small.
-            let long=matches!(d,Dialog::Reader|Dialog::Settings|Dialog::Models|Dialog::Memory|Dialog::Skill(_)|Dialog::Freebird|Dialog::Voices|Dialog::Help);
+            let long=matches!(d,Dialog::Reader|Dialog::Settings|Dialog::Models|Dialog::Memory|Dialog::Skill(_)|Dialog::Freebird|Dialog::Voices);
             let screen=ctx.content_rect().size();
             ui.set_width(if long{(screen.x-90.).clamp(475.,720.)}else{475.});
             let tall=(screen.y-170.).min(860.);
             // The scroll bar gets its own space instead of covering the cards.
             ui.spacing_mut().scroll.floating_allocated_width=12.;
-            let (name,action)=match d {Dialog::Memory=>("Memory and skills","Done"),Dialog::Skill(_)=>("Skill","Save"),Dialog::Erase=>("Clear all your data?","Delete everything"),Dialog::Delete=>("Delete this chat?","Delete"),Dialog::Rename=>("Rename chat","Save"),Dialog::Models=>("Models","Done"),Dialog::Remove(_)=>("Remove this model?","Remove"),Dialog::Install(i)=>(MODELS[i].name,"Download"),Dialog::Custom=>("Add a model","Download"),Dialog::Settings=>("Settings","Done"),Dialog::Connect=>("Connect your AI","Done"),Dialog::Voice=>("Set up calls","Download"),Dialog::Voices=>("Voice","Done"),Dialog::Reader=>("Window reader","Close"),Dialog::Freebird=>("Freebird","Start agent"),Dialog::Help=>("Guide","Done"),Dialog::Project(0)=>("New project","CREATE"),Dialog::Project(_)=>("Project","Save"),Dialog::DropProject(_)=>("Delete this project?","Delete")};
+            let (name,action)=match d {Dialog::Memory=>("Memory and skills","Done"),Dialog::Skill(_)=>("Skill","Save"),Dialog::Erase=>("Clear all your data?","Delete everything"),Dialog::Delete=>("Delete this chat?","Delete"),Dialog::Rename=>("Rename chat","Save"),Dialog::Models=>("Models","Done"),Dialog::Remove(_)=>("Remove this model?","Remove"),Dialog::Install(i)=>(MODELS[i].name,"Download"),Dialog::Custom=>("Add a model","Download"),Dialog::Settings=>("Settings","Done"),Dialog::Connect=>("Connect your AI","Done"),Dialog::Voice=>("Set up calls","Download"),Dialog::Voices=>("Voice","Done"),Dialog::Reader=>("Window reader","Close"),Dialog::Freebird=>("Freebird","Start agent"),Dialog::Project(0)=>("New project","CREATE"),Dialog::Project(_)=>("Project","Save"),Dialog::DropProject(_)=>("Delete this project?","Delete")};
             if d==Dialog::Settings{self.inner=true;}
             let back=match d {Dialog::Install(_)|Dialog::Custom|Dialog::Remove(_)=>Some(("Models",Dialog::Models)),Dialog::Settings=>None,Dialog::Skill(_)=>Some(("MEMORY AND SKILLS",Dialog::Memory)),_=>self.inner.then_some(("Settings",Dialog::Settings))};
             if let Some((label,to))=back && ui.add(Button::new(text(format!("‹ {label}"),12.,c.accent).font(ui_font(12.))).frame(false)).on_hover_cursor(CursorIcon::PointingHand).clicked(){self.dialog=Some(to);}
@@ -3254,63 +3463,7 @@ impl App {
                     });
                     ui.label(text("DOWNLOAD fetches the URL over HTTPS. Local file copies a GGUF already on this PC.",13.,c.dim));
                 }
-                Dialog::Settings=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|{
-                    ui.label(text("Models",12.,c.accent).font(ui_font(12.)));
-                    if option(ui,false,"Manage models","Install, add or remove local models, or pick a Claude or ChatGPT model.",c){self.find_clouds();self.dialog=Some(Dialog::Models);}
-                    if option(ui,false,"Connect Claude and ChatGPT","Use the plans you already have. Install and sign in from here.",c){self.dialog=Some(Dialog::Connect);}
-                    ui.add_space(4.);
-                    if self.private.is_none(){
-                        ui.label(text("Your name",12.,c.accent).font(ui_font(12.)));
-                        if ui.add(field(&mut self.data.nickname,"What should the AI call you?",1,c).char_limit(40)).changed(){self.save();}
-                        ui.label(text("Every model gets to know it, Claude and ChatGPT too. Leave it empty for no name.",13.,c.dim));
-                        ui.add_space(4.);
-                        ui.label(text("Memory",12.,c.accent).font(ui_font(12.)));
-                        if option(ui,false,"Memory and skills","See, change or delete everything it has learned about you and how to do things.",c){self.dialog=Some(Dialog::Memory);}
-                        ui.add_space(4.);
-                    }
-                    ui.label(text("Agent actions",12.,c.accent).font(ui_font(12.)));
-                    if option(ui,!self.data.auto,"Confirm each action","Commands, file writes, web searches and page fetches wait for your approval. Recommended.",c){self.data.auto=false;self.always=false;self.save();}
-                    if option(ui,self.data.auto,"Autonomous","Agent mode acts without asking. A model can delete or overwrite files by mistake, and a web page it reads could mislead it. There is no undo.",c){self.data.auto=true;self.save();}
-                    ui.label(text("Applies to your next Agent message. Freebird keeps confirmation on. Chat mode never uses tools.",13.,c.dim));
-                    ui.add_space(4.);
-                    ui.label(text("Voice",12.,c.accent).font(ui_font(12.)));
-                    self.voices(ui,c);
-                    if self.private.is_none(){
-                        ui.label("Local vocabulary · one line per term");
-                        ui.label(text("Heard | Spelling | Pronunciation. Review corrected Freebird commands before sending.",13.,c.dim));
-                        ui.add(field(&mut self.dict_edit,"pasivity | Passivity | pass iv ity",3,c).char_limit(4096));
-                        for line in self.dict_edit.lines().take(3){
-                            if let Some(term)=line.split('|').nth(1){
-                                ui.label(format!("{} → {}",term.trim(),voice::correct(term.trim(),&self.dict_edit,true)));
-                            }
-                        }
-                        ui.label("Local examples · topic => preference or successful steps");
-                        ui.add(field(&mut self.example_edit,"One reviewed example per line. Avoid secrets.",3,c).char_limit(2000));
-                        ui.horizontal(|ui|{
-                            if ui.button("Save").clicked(){self.data.vocabulary=self.dict_edit.clone();self.data.examples=self.example_edit.clone();self.store();}
-                            if ui.button("Reset").clicked(){self.dict_edit.clear();self.example_edit.clear();self.data.vocabulary.clear();self.data.examples.clear();self.store();}
-                        });
-                        let enabled=&mut self.data.free_personal;
-                        if ui.checkbox(enabled,"Use reviewed examples in local Freebird").changed(){self.store();}
-                    }
-                    ui.add_space(4.);
-                    ui.label(text("Calls",12.,c.accent).font(ui_font(12.)));
-                    let push=self.data.push_to_talk;
-                    if option(ui,!push,"Hands-free","Just talk. Pause when you are done, and talk over a reply to interrupt it.",c){self.data.push_to_talk=false;}
-                    if option(ui,push,"Push to talk","The microphone records only while you hold F2 or the button.",c){self.data.push_to_talk=true;}
-                    if push!=self.data.push_to_talk{self.save();if self.voice.is_some(){self.start_voice(ctx);}}
-                    ui.add_space(4.);
-                    self.connections(ui,c);
-                    ui.add_space(4.);
-                    ui.label(text("About",12.,c.accent).font(ui_font(12.)));
-                    ui.label("Local models run in this process with no server and no telemetry. If you pick a Claude or ChatGPT model, your messages to it, and in Freebird your screen, go to that company under your own account. Otherwise the network is used only for downloads you start and for what Agent mode and Freebird do: web searches, page fetches and any command or app that goes online.");
-                    ui.label(text("Privacy",12.,c.accent).font(ui_font(12.)));
-                    ui.label("Regular chats and memory are encrypted for your Windows account in %LOCALAPPDATA%\\Emancipated.");
-                    ui.label(text("Other programs running as you may access saved data. Incognito skips the library. Windows paging, screen capture and crash dumps are outside the app’s control.",14.,c.dim));
-                    ui.label(text("8,192 tokens per request. Older exchanges are omitted when necessary. The model unloads after 3 minutes idle.",14.,c.dim));
-                    self.erase_button(ui,c);
-                });}
-                Dialog::Help=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|guide(ui,c));}
+                Dialog::Settings=>self.settings_page(ui,ctx,c,tall),
                 Dialog::Voice=>{
                     ui.label("Calls need two local models: Whisper to hear you (148 MB) and Kokoro to speak with natural voices (350 MB).");
                     ui.label(text("They come from huggingface.co and github.com and are checked by size and SHA-256. After that, calls work offline and nothing you say leaves this PC. Recordings stay in memory and are never saved.",14.,c.dim));
@@ -3358,7 +3511,7 @@ impl App {
                         Dialog::Custom=>{let url=self.cm_url.trim().to_string();if !url.is_empty(){self.add_custom(Source::Url(url),0);}return;}
                         Dialog::Voice=>{self.catalog.start_speech();return;}
                         Dialog::Freebird=>{self.begin_freebird(ctx);return;}
-                        Dialog::Reader|Dialog::Memory|Dialog::Models|Dialog::Settings|Dialog::Connect|Dialog::Voices|Dialog::Help=>()
+                        Dialog::Reader|Dialog::Memory|Dialog::Models|Dialog::Settings|Dialog::Connect|Dialog::Voices=>()
                     }
                     self.dialog=None;
                 }
@@ -3369,7 +3522,7 @@ impl App {
                     let bytes=std::fs::metadata(&path).map(|m|m.len()).unwrap_or(0);
                     self.add_custom(Source::File(path),bytes);
                 }
-                if !matches!(d,Dialog::Reader|Dialog::Memory|Dialog::Models|Dialog::Settings|Dialog::Connect|Dialog::Voices|Dialog::Help)&&ui.button("Cancel").clicked(){self.dialog=None;}
+                if !matches!(d,Dialog::Reader|Dialog::Memory|Dialog::Models|Dialog::Settings|Dialog::Connect|Dialog::Voices)&&ui.button("Cancel").clicked(){self.dialog=None;}
             });
         });
         if close || popup.should_close() {
@@ -3592,9 +3745,52 @@ fn list_head(ui: &mut Ui, w: f32, name: &str, end: &str, c: Palette) -> Response
 }
 // A small button that belongs to the line above it.
 fn chip(ui: &mut Ui, label: &str) -> Response {
+    if matches!(label, "Retry" | "Copy reply" | "Copy prompt") {
+        let (r, resp) = ui.allocate_exact_size(
+            vec2(
+                match label {
+                    "Retry" => 66.,
+                    "Copy prompt" => 115.,
+                    _ => 101.,
+                },
+                30.,
+            ),
+            Sense::click(),
+        );
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+        let c = if resp.hovered() || resp.has_focus() {
+            ui.painter()
+                .rect_filled(r, 6, ui.visuals().widgets.hovered.weak_bg_fill);
+            ui.visuals().text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        glyph(
+            ui.painter(),
+            r.left_center() + vec2(13., 0.),
+            if label == "Retry" {
+                Glyph::Retry
+            } else {
+                Glyph::Copy
+            },
+            c,
+        );
+        ui.painter().text(
+            r.left_center() + vec2(28., 0.),
+            Align2::LEFT_CENTER,
+            label,
+            ui_font(13.),
+            c,
+        );
+        return resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
     let label = RichText::new(label).font(ui_font(13.));
     ui.spacing_mut().button_padding = vec2(10., 4.);
-    ui.add(Button::new(label).min_size(vec2(0., 24.)))
+    ui.add(
+        Button::new(label.color(ui.visuals().weak_text_color()))
+            .frame_when_inactive(false)
+            .min_size(vec2(0., 28.)),
+    )
 }
 // A small x that takes something out of a list.
 fn cross(ui: &mut Ui, tip: &str, c: Palette) -> bool {
@@ -3624,11 +3820,119 @@ fn folder(p: &egui::Painter, at: Pos2, color: Color32) {
     let edge = edge.map(|(x, y)| at + vec2(x, y));
     p.add(Shape::closed_line(edge.into(), Stroke::new(1.3_f32, color)));
 }
-fn gear(p: &egui::Painter, at: Pos2, color: Color32) {
-    p.circle_stroke(at, 4.6, Stroke::new(2.4_f32, color));
-    for i in 0..8 {
-        let d = Vec2::angled(i as f32 * std::f32::consts::PI / 4.);
-        p.line_segment([at + d * 5.4, at + d * 8.6], Stroke::new(2.6_f32, color));
+enum Glyph {
+    New,
+    Studio,
+    Model,
+    Settings,
+    Mic,
+    Help,
+    Shield,
+    Send,
+    Stop,
+    Copy,
+    Retry,
+}
+fn glyph(p: &Painter, at: Pos2, kind: Glyph, color: Color32) {
+    let pen = Stroke::new(1.5_f32, color);
+    let pt = |x: f32, y: f32| at + vec2(x, y);
+    let path = |points: &[(f32, f32)]| {
+        p.add(Shape::line(
+            points.iter().map(|&(x, y)| pt(x, y)).collect(),
+            pen,
+        ));
+    };
+    let square = |x, y, w, h| {
+        p.rect_stroke(
+            Rect::from_min_size(pt(x, y), vec2(w, h)),
+            2,
+            pen,
+            StrokeKind::Middle,
+        );
+    };
+    match kind {
+        Glyph::New => {
+            path(&[
+                (0., -7.),
+                (-6., -7.),
+                (-7., -6.),
+                (-7., 6.),
+                (-6., 7.),
+                (6., 7.),
+                (7., 6.),
+                (7., 1.),
+            ]);
+            path(&[
+                (-2., 2.),
+                (-1., -1.),
+                (6., -8.),
+                (8., -6.),
+                (1., 1.),
+                (-2., 2.),
+            ]);
+        }
+        Glyph::Studio => {
+            square(-8., -6.5, 16., 13.);
+            p.circle_stroke(pt(3.5, -2.5), 1.3, pen);
+            path(&[(-7.5, 3.), (-3., -1.5), (1., 2.5), (3., 1.), (7., 5.)]);
+        }
+        Glyph::Model => {
+            for y in [-4., 0., 4.] {
+                path(&[(-8., y), (0., y + 4.), (8., y)]);
+            }
+            path(&[(-8., -4.), (0., -8.), (8., -4.)]);
+        }
+        Glyph::Settings => {
+            for (y, x) in [(-5., -3.), (0., 4.), (5., -1.)] {
+                path(&[(-8., y), (x - 2., y)]);
+                p.circle_stroke(pt(x, y), 2., pen);
+                path(&[(x + 2., y), (8., y)]);
+            }
+        }
+        Glyph::Mic => {
+            square(-3., -8., 6., 10.);
+            path(&[
+                (-6., -1.),
+                (-6., 2.),
+                (-3., 5.),
+                (3., 5.),
+                (6., 2.),
+                (6., -1.),
+            ]);
+            path(&[(0., 5.), (0., 8.)]);
+        }
+        Glyph::Help => {
+            p.circle_stroke(at, 8., pen);
+            p.text(at, Align2::CENTER_CENTER, "?", ui_font(13.), color);
+        }
+        Glyph::Shield => path(&[
+            (0., -8.),
+            (7., -5.),
+            (6., 3.),
+            (0., 8.),
+            (-6., 3.),
+            (-7., -5.),
+            (0., -8.),
+        ]),
+        Glyph::Send => {
+            path(&[(0., 7.), (0., -7.)]);
+            path(&[(-6., -1.), (0., -7.), (6., -1.)]);
+        }
+        Glyph::Stop => square(-5., -5., 10., 10.),
+        Glyph::Copy => {
+            square(-4., -4., 10., 12.);
+            path(&[(-7., 4.), (-7., -7.), (3., -7.)]);
+        }
+        Glyph::Retry => {
+            path(&[(-7., -7.), (-7., -2.), (-2., -2.)]);
+            let arc = (0..25)
+                .map(|i| {
+                    let a = 3.6 + i as f32 * 0.21;
+                    pt(a.cos() * 6.7, a.sin() * 6.7)
+                })
+                .collect();
+            p.add(Shape::line(arc, pen));
+        }
     }
 }
 fn sun(p: &egui::Painter, at: Pos2, color: Color32) {
@@ -3752,31 +4056,21 @@ fn step(
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        if self.data.follow_system {
+            if let Some(theme) = ctx.input(|i| i.raw.system_theme)
+                && self.data.light != (theme == Theme::Light)
+            {
+                self.data.light = theme == Theme::Light;
+                apply_theme(ctx, self.data.light, self.pal().accent);
+            }
+            ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::SystemDefault));
+        }
         if let Some(rx) = &self.preparing {
             match rx.try_recv() {
                 Ok(Reply::Status(_)) => {
-                    use std::os::windows::process::CommandExt;
-                    let interpreter = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
-                        .join(r"Emancipated\Media\env\Scripts\python.exe");
-                    let script = self.root.join("studio/studio.py");
-                    if script.is_file() {
-                        let exe = if interpreter.is_file() {
-                            interpreter
-                        } else {
-                            PathBuf::from("python.exe")
-                        };
-                        self.studio = std::process::Command::new(exe)
-                            .args(["-I", "-B"])
-                            .arg(script)
-                            .creation_flags(0x08000000)
-                            .spawn()
-                            .ok();
-                    }
-                    if self.studio.is_none() {
-                        self.notice =
-                            "Studio requires Python with Tk and the studio folder.".into();
-                    }
                     self.preparing = None;
+                    self.notice.clear();
+                    self.studio = Some(studio::Studio::new(self.root.clone()));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
                 _ => {
@@ -3785,23 +4079,8 @@ impl eframe::App for App {
                 }
             }
         }
-        if let Some(child) = &mut self.studio
-            && let Ok(Some(status)) = child.try_wait()
-        {
-            self.studio = None;
-            if !status.success() {
-                self.notice = "Studio failed to start. Check the Python runtime.".into();
-            }
-        }
-        if self.preparing.is_some() || self.studio.is_some() {
-            CentralPanel::default().show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(100.);
-                    ui.heading("Emancipated Studio");
-                    ui.label("Chat inference paused. Close Studio to return.");
-                });
-            });
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        if self.preparing.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(35));
             return;
         }
         self.tick(ctx);
@@ -3837,15 +4116,27 @@ impl eframe::App for App {
                 self.caption_light = Some(self.data.light);
             }
         }
-        let private = self.private.is_some();
+        let private = self.private.is_some() || self.studio.as_ref().is_some_and(|s| s.private);
         if private {
             ctx.input_mut(|i| {
                 i.events
                     .retain(|event| !matches!(event, egui::Event::Copy | egui::Event::Cut))
             });
         }
+        if self.dialog.is_none()
+            && self.free.is_none()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::S))
+        {
+            self.open_studio();
+        }
+        if self.dialog.is_none()
+            && self.free.is_none()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Comma))
+        {
+            self.dialog = Some(Dialog::Settings);
+        }
         if self.dialog.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::N)) {
-            self.switch(ctx, private, None);
+            self.switch(ctx, self.private.is_some(), None);
         }
         CentralPanel::default()
             .frame(Frame::new().fill(self.pal().page))
@@ -3867,6 +4158,12 @@ impl eframe::App for App {
                 } else {
                     self.sidebar(ui, sidebar);
                 }
+                if self.studio.is_some() {
+                    return self.studio_page(
+                        ui,
+                        rect(sidebar.right(), r.top(), r.width() - width, r.height()),
+                    );
+                }
                 self.center(
                     ui,
                     rect(sidebar.right(), r.top(), r.width() - width, r.height()),
@@ -3879,7 +4176,8 @@ impl eframe::App for App {
             self.reader = Default::default();
         }
         // Keep capture exclusion active through the frame that drops the private chat.
-        let exclude = private || self.private.is_some();
+        let exclude =
+            private || self.private.is_some() || self.studio.as_ref().is_some_and(|s| s.private);
         if exclude {
             ctx.output_mut(|o| o.commands.clear());
         }

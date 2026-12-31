@@ -50,7 +50,7 @@ pub fn palette(light: bool) -> Palette {
             dim: rgb(0x5c5c63),
             grid: rgb(0xe4e4df),
             edge: rgb(0xc9c9c3),
-            accent: rgb(0xe4610a),
+            accent: rgb(0xb94b05),
             pick: rgb(0xff8a3a),
             iris: rgb(0x7c3aed),
             iris_pick: rgb(0xb794f6),
@@ -226,8 +226,16 @@ pub fn control(ui: &Ui, id: &str, r: Rect, label: &str, c: Palette) -> Response 
 pub fn option(ui: &mut Ui, on: bool, name: &str, detail: &str, c: Palette) -> bool {
     let out = Frame::new()
         .inner_margin(Margin::symmetric(14, 11))
+        .corner_radius(7)
         .fill(if on { c.soft } else { c.card })
-        .stroke(Stroke::new(1.0_f32, if on { c.accent } else { c.edge }))
+        .stroke(Stroke::new(
+            1.0_f32,
+            if on {
+                c.accent
+            } else {
+                c.edge.gamma_multiply(0.65)
+            },
+        ))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 3.;

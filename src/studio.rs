@@ -1,0 +1,674 @@
+//! Native, in-memory workspace. Only the headless worker touches model weights.
+use super::*;
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    os::windows::{ffi::OsStringExt, process::CommandExt},
+    process::{Child, Command, Stdio},
+    sync::Mutex,
+    time::Duration,
+};
+use windows_sys::Win32::UI::Controls::Dialogs::*;
+use zeroize::Zeroizing;
+type Bytes = Zeroizing<Vec<u8>>;
+const MAX: usize = 24_000_000;
+fn select(owner: isize, export: Option<bool>) -> Option<PathBuf> {
+    let filter: Vec<_> = match export {
+        None => "Image\0*.jpg;*.jpeg;*.png\0\0",
+        Some(true) => "Animated GIF\0*.gif\0\0",
+        Some(false) => "PNG\0*.png\0\0",
+    }
+    .encode_utf16()
+    .collect();
+    let ext: Vec<_> = if export == Some(true) {
+        "gif\0"
+    } else {
+        "png\0"
+    }
+    .encode_utf16()
+    .collect();
+    let mut path = vec![0u16; 32768];
+    let mut opt = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner as _,
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        lpstrFilter: filter.as_ptr(),
+        lpstrDefExt: ext.as_ptr(),
+        Flags: OFN_NOCHANGEDIR
+            | OFN_DONTADDTORECENT
+            | OFN_PATHMUSTEXIST
+            | OFN_HIDEREADONLY
+            | if export.is_some() {
+                OFN_OVERWRITEPROMPT
+            } else {
+                OFN_FILEMUSTEXIST
+            },
+        ..Default::default()
+    };
+    let ok = unsafe {
+        if export.is_some() {
+            GetSaveFileNameW(&mut opt)
+        } else {
+            GetOpenFileNameW(&mut opt)
+        }
+    };
+    if ok == 0 {
+        return None;
+    }
+    let p = PathBuf::from(std::ffi::OsString::from_wide(
+        &path[..path.iter().position(|v| *v == 0)?],
+    ));
+    if p.to_string_lossy().starts_with(r"\\") {
+        return None;
+    }
+    Some(p)
+}
+struct Picture {
+    blob: Bytes,
+    rgba: Bytes,
+    size: [usize; 2],
+    count: usize,
+}
+enum Update {
+    Info(Value),
+    Status(String),
+    Done(String),
+    Error(String),
+    Media(Picture),
+}
+struct JobState {
+    rx: mpsc::Receiver<Update>,
+    child: Arc<Mutex<Option<Child>>>,
+    op: &'static str,
+}
+impl Drop for JobState {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.child.lock()
+            && let Some(p) = guard.as_mut()
+        {
+            let _ = p.kill();
+        }
+    }
+}
+fn read_result(reader: &mut impl BufRead, tx: &mpsc::SyncSender<Update>) -> Option<Update> {
+    loop {
+        let mut line = String::new();
+        reader.by_ref().take(8192).read_line(&mut line).ok()?;
+        if line.is_empty() {
+            return None;
+        }
+        let v: Value = serde_json::from_str(&line).ok()?;
+        let text = v["text"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(220)
+            .collect();
+        match v["kind"].as_str()? {
+            "progress" => {
+                let _ = tx.try_send(Update::Status(text));
+            }
+            "info" => return Some(Update::Info(v)),
+            "done" => return Some(Update::Done(text)),
+            "error" => return Some(Update::Error(text)),
+            "media" => {
+                let w = v["width"].as_u64()? as usize;
+                let h = v["height"].as_u64()? as usize;
+                let count = v["frames"].as_u64()? as usize;
+                let n = v["length"].as_u64()? as usize;
+                if !matches!((w, h, count), (512, 512, 1) | (384, 256, 1 | 8))
+                    || !(1..=MAX).contains(&n)
+                {
+                    return None;
+                }
+                let mut blob = Zeroizing::new(vec![0; n]);
+                let mut rgba = Zeroizing::new(vec![0; w * h * 4 * count]);
+                reader.read_exact(&mut blob).ok()?;
+                reader.read_exact(&mut rgba).ok()?;
+                return Some(Update::Media(Picture {
+                    blob,
+                    rgba,
+                    size: [w, h],
+                    count,
+                }));
+            }
+            _ => return None,
+        }
+    }
+}
+fn runtime() -> PathBuf {
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join(r"Emancipated\Media")
+}
+fn interpreter() -> PathBuf {
+    runtime().join("python/python.exe")
+}
+fn ready_runtime() -> bool {
+    use sha2::{Digest, Sha256};
+    interpreter().is_file()
+        && std::fs::read_to_string(runtime().join("python/ready")).is_ok_and(|s| {
+            let hash = Sha256::digest(include_bytes!("../studio/runtime.json"));
+            s.len() == 64
+                && hash
+                    .iter()
+                    .enumerate()
+                    .all(|(i, b)| s.as_bytes()[i * 2..i * 2 + 2] == *format!("{b:02x}").as_bytes())
+        })
+}
+pub(super) struct Studio {
+    pub private: bool,
+    prompt: String,
+    reference: Option<Picture>,
+    result: Option<Picture>,
+    tex: Option<TextureHandle>,
+    frame: usize,
+    index: usize,
+    cat: Vec<Value>,
+    status: String,
+    job: Option<JobState>,
+    info: Value,
+    confirm: Option<&'static str>,
+    root: PathBuf,
+    details: bool,
+}
+impl Drop for Studio {
+    fn drop(&mut self) {
+        self.prompt.zeroize();
+    }
+}
+impl Studio {
+    pub fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+    pub fn new(root: PathBuf) -> Self {
+        let mut st = Self {
+            private: true,
+            prompt: String::new(),
+            reference: None,
+            result: None,
+            tex: None,
+            frame: usize::MAX,
+            index: 0,
+            cat: serde_json::from_str(include_str!("../studio/weights.json")).unwrap(),
+            status: String::new(),
+            job: None,
+            info: Value::Null,
+            confirm: None,
+            root,
+            details: false,
+        };
+        if ready_runtime() {
+            st.run("inspect", None);
+        }
+        st
+    }
+    pub fn clear(&mut self, ctx: &Context) {
+        self.prompt.zeroize();
+        self.reference = None;
+        self.result = None;
+        self.tex = None;
+        self.status.clear();
+        self.confirm = None;
+        ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(Id::new("studio-prompt")));
+    }
+    fn run(&mut self, op: &'static str, input: Option<Bytes>) {
+        if self.busy() {
+            return;
+        }
+        let input = input
+            .or_else(|| {
+                if op == "generate" {
+                    self.reference.as_ref().map(|p| p.blob.clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+        let mut cmd = if op == "runtime" {
+            let mut c = Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+            c.args(["-NoProfile", "-NonInteractive", "-File"])
+                .arg(self.root.join("studio/prepare-runtime.ps1"));
+            c
+        } else {
+            let mut c = Command::new(interpreter());
+            c.args(["-I", "-B", "-u"])
+                .arg(self.root.join("studio/studio.py"));
+            c
+        };
+        let Ok(mut child) = cmd
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            self.status = "Cannot start the private media runtime.".into();
+            return;
+        };
+        let mut stdin = child.stdin.take().unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let child = Arc::new(Mutex::new(Some(child)));
+        let guard = child.clone();
+        let (tx, rx) = mpsc::sync_channel(16);
+        let request=Zeroizing::new(json!({"index":self.index,"op":op,"length":input.len(),"prompt":if op=="generate"{self.prompt.as_str()}else{""}}).to_string());
+        std::thread::spawn(move || {
+            let response = if op == "runtime"
+                || writeln!(stdin, "{}", *request)
+                    .and_then(|_| stdin.write_all(&input))
+                    .is_ok()
+            {
+                read_result(&mut out, &tx)
+            } else {
+                None
+            };
+            drop(stdin);
+            let mut proc = guard.lock().unwrap().take().unwrap();
+            if response.is_none() {
+                let _ = proc.kill();
+            }
+            let _ = proc.wait();
+            let _ = tx.send(response.unwrap_or_else(|| {
+                Update::Error("Worker stopped. Check runtime, disk space and memory.".into())
+            }));
+        });
+        self.job = Some(JobState { rx, child, op });
+        self.status = "Starting…".into();
+        self.confirm = None;
+    }
+    fn poll(&mut self, ctx: &Context) {
+        let Some(job) = &self.job else { return };
+        let op = job.op;
+        let event = loop {
+            match job.rx.try_recv() {
+                Ok(Update::Status(t)) => self.status = t,
+                Ok(e) => break e,
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                    return;
+                }
+                Err(_) => break Update::Error("Media worker disconnected.".into()),
+            }
+        };
+        self.job = None;
+        match event {
+            Update::Error(t) => self.status = t,
+            Update::Info(v) => {
+                self.info = v;
+                self.status.clear();
+            }
+            Update::Done(t) => {
+                self.status = t;
+                if op == "runtime" {
+                    self.run("dependencies", None);
+                } else {
+                    self.run("inspect", None);
+                }
+            }
+            Update::Status(_) => unreachable!(),
+            Update::Media(media) => {
+                self.tex = None;
+                self.result = None;
+                if op == "reference" {
+                    self.reference = Some(media);
+                    self.status = "Reference loaded locally".into()
+                } else {
+                    self.result = Some(media);
+                    self.status = "Ready · Export to save".into()
+                }
+            }
+        }
+    }
+    fn preview(&mut self, ui: &mut Ui) {
+        let Some(pic) = self.result.as_ref().or(self.reference.as_ref()) else {
+            return;
+        };
+        let frame = (ui.input(|i| i.time * 8.) as usize) % pic.count;
+        if self.tex.is_none() || self.frame != frame {
+            let stride = pic.size[0] * pic.size[1] * 4;
+            let img = ColorImage::from_rgba_unmultiplied(
+                pic.size,
+                &pic.rgba[stride * frame..stride * (frame + 1)],
+            );
+            self.frame = frame;
+            if let Some(tex) = &mut self.tex {
+                tex.set(img, TextureOptions::LINEAR)
+            } else {
+                self.tex = Some(ui.ctx().load_texture(
+                    "studio-preview",
+                    img,
+                    TextureOptions::LINEAR,
+                ))
+            }
+        }
+        ui.add(
+            Image::new(self.tex.as_ref().unwrap())
+                .max_height(306.)
+                .corner_radius(10),
+        );
+        if pic.count > 1 {
+            ui.ctx().request_repaint_after(Duration::from_millis(125));
+        }
+    }
+    fn ui(&mut self, ui: &mut Ui, c: Palette, owner: isize) {
+        let ctx = ui.ctx().clone();
+        self.poll(&ctx);
+        let busy = self.busy();
+        let installed = ready_runtime();
+        ui.horizontal(|ui| {
+            let (mark, _) = ui.allocate_exact_size(vec2(24., 32.), Sense::hover());
+            glyph(ui.painter(), mark.center(), Glyph::Studio, c.accent);
+            ui.label(text("Studio", 30., c.ink).font(title(30.)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(!busy, Checkbox::new(&mut self.private, "Incognito"))
+                    .changed()
+                {
+                    self.clear(&ctx);
+                }
+            });
+        });
+        ui.label(text("Local previews only. Leaving Studio clears the session. OS and driver logs, existing files and exports are outside this protection.",13.,c.dim));
+        ui.add_space(6.);
+        let prev = self.index;
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (i, name) in [(0, "Image"), (1, "Video")] {
+                    let active = self.index % 2 == i;
+                    if ui.selectable_label(active, name).clicked() && !active {
+                        self.index = i;
+                    }
+                }
+                ComboBox::from_id_salt("media-model")
+                    .width(255.)
+                    .selected_text(self.cat[self.index]["name"].as_str().unwrap())
+                    .show_ui(ui, |ui| {
+                        for j in (self.index % 2..self.cat.len()).step_by(2) {
+                            ui.selectable_value(
+                                &mut self.index,
+                                j,
+                                self.cat[j]["name"].as_str().unwrap(),
+                            );
+                        }
+                    });
+                if ui.selectable_label(self.details, "Model files").clicked() {
+                    self.details = !self.details;
+                }
+            });
+        });
+        if prev != self.index {
+            self.clear(&ctx);
+        }
+        let i = self.index;
+        let video = i % 2 == 1;
+        let indices = if video { vec![0, i] } else { vec![i] };
+        let size: u64 = indices
+            .iter()
+            .flat_map(|&j| self.cat[j]["files"].as_object().unwrap().values())
+            .map(|a| a[0].as_u64().unwrap())
+            .sum();
+        let ready = self.info["ready"][i].as_bool() == Some(true);
+        let free = self.info["free"].as_u64();
+        let needed = if video { 6000 } else { 4200 };
+        let dims = if video {
+            "384 × 256 · 8 frames"
+        } else {
+            "512 × 512"
+        };
+        let fit = free.map_or("unknown".to_owned(), |v| format!("{v} MiB"));
+        ui.label(text(
+            format!(
+                "{dims}   ·   {:.2} GB   ·   {}   ·   {}",
+                size as f64 / 1e9,
+                self.cat[i]["license"].as_str().unwrap(),
+                if ready { "Installed" } else { "Not installed" }
+            ),
+            14.,
+            c.dim,
+        ));
+        if self.details {
+            ScrollArea::vertical()
+                .max_height(178.)
+                .id_salt("model-details")
+                .show(ui, |ui| {
+                    for j in indices {
+                        let m = &self.cat[j];
+                        ui.label(format!(
+                            "https://huggingface.co/{}/tree/{}",
+                            m["repo"].as_str().unwrap(),
+                            m["revision"].as_str().unwrap()
+                        ));
+                        for (path, entry) in m["files"].as_object().unwrap() {
+                            ui.label(format!(
+                                "{path}   ·   {} bytes\nSHA-256 {}",
+                                entry[0],
+                                entry[1].as_str().unwrap()
+                            ));
+                        }
+                    }
+                });
+        }
+        if !installed {
+            ui.label("Optional CUDA runtime · 3.6 GB download · allow 16 GiB free during setup. Downloads verified Python and PyTorch packages into your local profile.");
+        } else {
+            ui.label(text(
+                format!("Free VRAM {fit}   ·   requires {needed} MiB   ·   NVIDIA CUDA"),
+                13.,
+                c.dim,
+            ));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if !installed {
+                if ui
+                    .add_enabled(!busy, Button::new("Set up runtime"))
+                    .clicked()
+                {
+                    self.confirm = Some("runtime");
+                }
+            } else {
+                if ui
+                    .add_enabled(
+                        !busy,
+                        Button::new(if ready {
+                            "Remove model"
+                        } else {
+                            "Install model"
+                        }),
+                    )
+                    .clicked()
+                {
+                    self.confirm = Some(if ready { "remove" } else { "install" });
+                }
+                if ui.add_enabled(!busy, Button::new("Refresh")).clicked() {
+                    self.run("inspect", None);
+                }
+            }
+            if self
+                .job
+                .as_ref()
+                .is_some_and(|j| j.op != "remove" && j.op != "inspect")
+                && ui.button("Cancel").clicked()
+            {
+                self.job = None;
+                self.status = "Cancelled".into();
+            }
+        });
+        if let Some(action) = self.confirm {
+            ui.label(match action{"runtime"=>"Download the private runtime from Python.org, PyPI and PyTorch? No changes to PATH.","remove" if i==0=>"Removing the shared base also disables both motion adapters.","remove"=>"Remove the selected model files?",_=>"Review Model files and the license terms before downloading from Hugging Face. No prompts or images are sent."});
+            ui.horizontal(|ui| {
+                if ui.button("Confirm").clicked() {
+                    self.run(action, None);
+                }
+                if ui.button("Back").clicked() {
+                    self.confirm = None;
+                }
+            });
+        }
+        ui.add_space(4.);
+        let frame = Frame::new()
+            .inner_margin(16)
+            .corner_radius(14)
+            .fill(c.soft.gamma_multiply(0.85))
+            .stroke(Stroke::new(1.0_f32, c.edge));
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add_enabled(
+                !busy,
+                TextEdit::multiline(&mut self.prompt)
+                    .id(Id::new("studio-prompt"))
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(3)
+                    .char_limit(4000)
+                    .font(FontId::proportional(16.))
+                    .frame(false)
+                    .hint_text(if video {
+                        "Describe a short animation…"
+                    } else {
+                        "Describe an image…"
+                    }),
+            );
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(installed && !busy, Button::new("Reference image"))
+                    .clicked()
+                    && let Some(path) = select(owner, None)
+                {
+                    let bytes = std::fs::File::open(path).and_then(|file| {
+                        let mut b = Zeroizing::new(Vec::new());
+                        file.take(MAX as u64 + 1).read_to_end(&mut b)?;
+                        Ok(b)
+                    });
+                    match bytes {
+                        Ok(data) if !data.is_empty() && data.len() <= MAX => {
+                            self.run("reference", Some(data))
+                        }
+                        _ => self.status = "Choose a PNG or JPEG up to 24 MB.".into(),
+                    }
+                }
+                if ui.add_enabled(!busy, Button::new("Clear")).clicked() {
+                    self.clear(&ctx);
+                }
+                let can = !busy
+                    && ready
+                    && free.is_some_and(|v| v >= needed)
+                    && !self.prompt.trim().is_empty();
+                if ui
+                    .add_enabled(
+                        can,
+                        Button::new(text(
+                            "Generate",
+                            14.,
+                            if can { Color32::BLACK } else { c.dim },
+                        ))
+                        .fill(if can { c.pick } else { c.fill }),
+                    )
+                    .clicked()
+                {
+                    self.run("generate", None);
+                }
+                if let Some(pic) = &self.result
+                    && ui.add_enabled(!busy, Button::new("Export")).clicked()
+                    && let Some(path) = select(owner, Some(pic.count > 1))
+                {
+                    let ext = if pic.count > 1 { "gif" } else { "png" };
+                    self.status = if path
+                        .extension()
+                        .is_some_and(|v| v.eq_ignore_ascii_case(ext))
+                        && std::fs::write(path, &pic.blob[..]).is_ok()
+                    {
+                        "Exported".into()
+                    } else {
+                        format!("Could not save. Choose a .{ext} file.")
+                    };
+                }
+            });
+        });
+        if video {
+            ui.label(text(
+                "A reference guides motion using repeated frames. The starting frame can change.",
+                13.,
+                c.dim,
+            ));
+        }
+        ui.label(text(&self.status, 14., c.accent));
+        self.preview(ui);
+    }
+}
+impl App {
+    pub(super) fn studio_page(&mut self, ui: &mut Ui, r: Rect) {
+        let c = self.pal();
+        let owner = self.owner;
+        let width = (r.width() - 60.).min(798.);
+        let mut area = box_ui(
+            ui,
+            "studio-page",
+            Rect::from_center_size(r.center(), vec2(width, r.height() - 58.)),
+        );
+        ScrollArea::vertical()
+            .id_salt("studio-scroll")
+            .show(&mut area, |ui| {
+                let st = self.studio.as_mut().unwrap();
+                if ui
+                    .add_enabled(!st.busy(), Button::new("‹ Back to chat").frame(false))
+                    .clicked()
+                {
+                    st.clear(ui.ctx());
+                    self.studio = None;
+                    return;
+                }
+                st.ui(ui, c, owner);
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounded_ipc() {
+        let (tx, _) = mpsc::sync_channel(1);
+        for raw in [
+            r#"{"kind":"media","frames":1,"width":512,"height":512,"length":24000001}"#,
+            r#"{"kind":"media","frames":1,"width":512,"height":512,"length":10}"#,
+            r#"{"kind":"other"}"#,
+        ] {
+            assert!(read_result(&mut raw.as_bytes(), &tx).is_none());
+        }
+    }
+    #[test]
+    #[ignore = "Uses the isolated embedded runtime and synthetic PNG bytes"]
+    fn native_media_fixture() {
+        assert!(ready_runtime());
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let ctx = Context::default();
+        let mut studio = Studio::new(root.clone());
+        let finish = |st: &mut Studio| {
+            let t = std::time::Instant::now();
+            while st.busy() && t.elapsed().as_secs() < 15 {
+                st.poll(&ctx);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!st.busy(), "worker timeout");
+        };
+        finish(&mut studio);
+        assert!(studio.private);
+        assert_eq!(studio.info["ready"][1], true, "{}", studio.status);
+        let sample = std::fs::read(root.join("dist/dark-chat.png")).unwrap();
+        for idx in 0..2 {
+            studio.index = idx;
+            studio.prompt = "sample".to_string();
+            studio.run("reference", Some(Zeroizing::new(sample.clone())));
+            finish(&mut studio);
+            let pic = studio.reference.as_ref().expect("validated reference");
+            assert_eq!(pic.size, if idx == 0 { [512, 512] } else { [384, 256] });
+            assert_eq!(pic.count, 1);
+            assert!(pic.blob.starts_with(b"\x89PNG"));
+            studio.clear(&ctx);
+            assert!(
+                studio.reference.is_none() && studio.result.is_none() && studio.prompt.is_empty()
+            );
+        }
+        studio.run("reference", Some(Zeroizing::new(vec![0; 12])));
+        finish(&mut studio);
+        assert!(studio.reference.is_none() && !studio.status.is_empty());
+    }
+}

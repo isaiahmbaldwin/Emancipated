@@ -67,7 +67,9 @@
         167335342,
         "4fbcf0ebe55a0984f5a5e00d8c4521d52359af7229bb4d81890039d2aa16dd7c"
       ]
-    }
+    },
+    "name": "Stable Diffusion 1.5",
+    "license": "CreativeML Open RAIL-M"
   },
   {
     "repo": "ByteDance/AnimateDiff-Lightning",
@@ -81,7 +83,9 @@
         907702248,
         "8f3330914edd8fc2ee5659e6944323858feb0ec21cc913789202d043f69b5e17"
       ]
-    }
+    },
+    "name": "AnimateDiff Lightning \u00b7 4 steps",
+    "license": "CreativeML Open RAIL-M"
   },
   {
     "repo": "stabilityai/sd-turbo",
@@ -139,7 +143,9 @@
         167335342,
         "3e4c08995484ee61270175e9e7a072b66a6e4eeb5f0c266667fe1f45b90daf9a"
       ]
-    }
+    },
+    "name": "SD Turbo",
+    "license": "Stability AI \u00b7 research / non-commercial"
   },
   {
     "repo": "ByteDance/AnimateDiff-Lightning",
@@ -153,6 +159,8 @@
         907702248,
         "fbd62904484d3e0842aa6c2f12d919ef91bacac45d36b1a13ae1ba10b5da4fdd"
       ]
-    }
+    },
+    "name": "AnimateDiff Lightning \u00b7 2 steps",
+    "license": "CreativeML Open RAIL-M"
   }
 ]

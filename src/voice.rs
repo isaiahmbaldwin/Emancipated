@@ -1714,3 +1714,47 @@ fn held_out_phrases() {
     };
     assert_eq!((score(""), score(rules)), (2, 5));
 }
+
+#[test]
+#[ignore = "Synthetic voice benchmark with the installed CPU speech models. No mic or speakers."]
+fn synthetic_voice_latency() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("dist/polished");
+    let models = root.join("models");
+    let synth = Speech::open(&root.join("runtime/voice"), &models.join("kokoro"), false).unwrap();
+    let mut timing = vec![];
+    let mut corrected = 0;
+    let mut exact = 0;
+    let cases = [
+        "Open the calendar.",
+        "Show the garden notes.",
+        "Read the next page.",
+        "Find my blue notebook.",
+    ];
+    let normalize = |s: &str| s.to_ascii_lowercase().replace(['.', ',', '!', '?'], "");
+    for line in cases.into_iter().cycle().take(12) {
+        let samples = synth.make(line, VOICES[0].id).unwrap();
+        let pcm: Vec<_> = (0..samples.len() * 2 / 3)
+            .map(|i| samples[i * 3 / 2])
+            .collect();
+        let start = std::time::Instant::now();
+        let heard = transcribe(
+            &root.join("runtime/whisper/whisper-cli.exe"),
+            &models.join(crate::catalog::SPEECH_FILE),
+            &pcm,
+            &|| true,
+        )
+        .unwrap()
+        .unwrap();
+        timing.push(start.elapsed().as_millis());
+        exact += usize::from(normalize(&heard) == normalize(line));
+        corrected += usize::from(
+            normalize(&correct(&heard, "calender|calendar|calendar", false)) == normalize(line),
+        );
+    }
+    timing.sort();
+    println!(
+        "12 synthetic utterances. Final ASR p50={} ms p95={} ms. Exact before={exact}, after={corrected}",
+        timing[5], timing[11]
+    );
+    assert!(exact >= 6 && corrected >= exact);
+}

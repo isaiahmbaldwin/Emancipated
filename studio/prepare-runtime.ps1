@@ -1,15 +1,30 @@
-# Run manually, outside the app. No model files or account are needed.
+# Bootstrap only the private interpreter. Rust starts the dependency worker next.
 $ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
 $root=Join-Path $env:LOCALAPPDATA 'Emancipated\Media'
-$venv=Join-Path $root env
-if ((Get-PSDrive -Name ([IO.Path]::GetPathRoot($root).Substring(0,1))).Free -lt 12GB) { throw 'Allow 12 GiB free for the Python environment and installation overhead.' }
-python -I -m venv $venv
-if ($LASTEXITCODE) {throw 'Requires Python 3.12 x64 with Tk.'}
-$py=Join-Path $venv 'Scripts\python.exe'
-& $py -I -m pip install --no-cache-dir --only-binary=:all: torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cu128
-if ($LASTEXITCODE) {throw 'PyTorch setup failed'}
-& $py -I -m pip install --no-cache-dir --only-binary=:all: diffusers==0.35.2 transformers==4.57.6 accelerate==1.12.0 safetensors==0.7.0 pillow==12.2.0
-if ($LASTEXITCODE) {throw 'Diffusers setup failed'}
-& $py -I -c 'import tkinter, torch; from diffusers import AnimateDiffPipeline, AnimateDiffVideoToVideoPipeline, AutoPipelineForImage2Image; print(torch.__version__)'
-if ($LASTEXITCODE) {throw 'Runtime verification failed'}
-(Get-ChildItem -LiteralPath $venv -File -Recurse | Measure-Object Length -Sum).Sum
+$dest=Join-Path $root 'python'
+try {
+    if (![Environment]::Is64BitOperatingSystem) {throw 'Requires Windows x64'}
+    [void](New-Item -ItemType Directory -Force -Path $root)
+    if ((Get-PSDrive -Name ([IO.Path]::GetPathRoot($root).Substring(0,1))).Free -lt 16GB){throw 'Insufficient storage'}
+    $lock=[IO.File]::Open((Join-Path $root 'bootstrap.lock'),'OpenOrCreate','ReadWrite','None')
+    if (!(Test-Path -LiteralPath (Join-Path $dest 'python.exe'))) {
+        '{"kind":"progress","text":"Downloading private Python 3.12.10 (11.1 MB)"}'
+        $zip=Join-Path $root 'python312.zip'
+        $url='https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip'
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip -TimeoutSec 90
+        if ((Get-FileHash -LiteralPath $zip).Hash -ne '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'){throw 'Digest mismatch'}
+        $stage=Join-Path $root 'python.staging'
+        Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force
+        [void](New-Item -ItemType Directory -Force -Path (Join-Path $stage 'packages'))
+        Set-Content -LiteralPath (Join-Path $stage 'python312._pth') -Encoding Ascii -Value @('python312.zip','.','packages')
+        Move-Item -LiteralPath $stage -Destination $dest
+        Remove-Item -LiteralPath $zip
+    }
+    '{"kind":"done","text":"Private Python ready"}'
+} catch {
+    '{"kind":"error","text":"Private runtime setup failed. Check Windows x64, network, file permissions and 16 GiB of free storage."}'
+    exit 1
+} finally {
+    if ($lock){$lock.Dispose()}
+}

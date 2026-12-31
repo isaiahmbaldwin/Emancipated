@@ -65,7 +65,7 @@ foreach ($asset in $assets) {
 if ((Test-Path 'models\kokoro') -and !(Test-Path (Join-Path $dest 'models\kokoro'))) { Copy-Item 'models\kokoro' (Join-Path $dest 'models') -Recurse }
 $studioDir=Join-Path $dest 'studio'
 [void](New-Item -ItemType Directory -Force -Path $studioDir)
-Copy-Item -LiteralPath 'studio/studio.py','studio/weights.json','studio/prepare-runtime.ps1' -Destination $studioDir -Force
+Copy-Item -LiteralPath 'studio/studio.py','studio/weights.json','studio/runtime.json','studio/prepare-runtime.ps1' -Destination $studioDir -Force
 Copy-Item -LiteralPath 'fonts/inter-OFL.txt' ,'fonts/archivo-OFL.txt' -Destination $dest -Force
 Copy-Item -LiteralPath "$built\emancipated.exe" -Destination $exe -Force
 $cli=Join-Path $dest 'emancipated-cli.exe'

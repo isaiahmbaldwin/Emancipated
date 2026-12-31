@@ -1,8 +1,7 @@
-"""Local media window. Prompt and decoded pixels never enter the installer."""
-import os, sys, json, hashlib, shutil, threading, queue, subprocess, urllib.request
+"""One bounded operation per native Studio request over inherited pipes."""
+import os, sys, json, hashlib, shutil, threading, io, subprocess, urllib.request
 from pathlib import Path
-import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+import ctypes
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ['LOCALAPPDATA']) / 'Emancipated' / 'Media'
@@ -90,21 +89,23 @@ def free_memory():
     result = subprocess.check_output([r'C:\Windows\System32\nvidia-smi.exe','--query-gpu=memory.free','--format=csv,noheader,nounits'], creationflags=0x08000000,timeout=6)
     return int(result.splitlines()[0])
 
-def load_reference(path, size):
+def load_reference(raw, size):
     from PIL import Image, ImageOps
-    if Path(path).stat().st_size > 24*MB:
+    if len(raw) > 24*MB:
         raise ValueError('Use a PNG or JPEG under 24 MB')
-    with Image.open(path, formats=['JPEG','PNG']) as im:
+    with Image.open(io.BytesIO(raw), formats=['JPEG','PNG']) as im:
         if im.width*im.height > 16000000 or getattr(im,'is_animated',False):
             raise ValueError('Use a single image up to 16 megapixels')
         im.verify()
-    with Image.open(path, formats=['JPEG','PNG']) as im:
+    with Image.open(io.BytesIO(raw), formats=['JPEG','PNG']) as im:
         return ImageOps.fit(ImageOps.exif_transpose(im).convert('RGB'),size)
 
 def render(index, prompt, reference, cancel, status):
     if free_memory() < (6000 if index in MOTION else 4200):
         raise ValueError('Too little free VRAM. Wait for other GPU work to finish.')
     prepare(index,False,cancel,status)
+    if free_memory() < (6000 if index in MOTION else 4200):
+        raise ValueError("GPU memory changed. Try again later.")
     status('Loading local components…')
     import torch
     from diffusers import (AutoPipelineForText2Image, AutoPipelineForImage2Image,
@@ -116,6 +117,8 @@ def render(index, prompt, reference, cancel, status):
     base=AutoPipelineForText2Image.from_pretrained(str(folder(0 if index in MOTION else index)),**options)
     def step(pipe, i, t, values):
         check(cancel)
+        if i % 3 == 0 and torch.cuda.mem_get_info()[0] < 512*1024**2:
+            raise ValueError("Paused for GPU memory pressure. Try again later.")
         status(f'Generating · step {i+1}')
         return values
     args=dict(prompt=prompt,callback_on_step_end=step)
@@ -161,225 +164,161 @@ def render(index, prompt, reference, cancel, status):
     finally:
         pipe.maybe_free_model_hooks()
 
-class Window:
-    def __init__(self,root):
-        self.root=root
-        # Only weights can have a partial file. Prompts and frames live in RAM.
-        for index in range(len(CAT)):
-            for name in CAT[index]['files']:
-                (folder(index)/(name+'.part')).unlink(missing_ok=True)
-        root.title('Emancipated  /  Studio')
-        root.configure(bg='#151517')
-        root.geometry('840x700')
-        self.frames=[]
-        self.path=''
-        self.busy=False
-        self.events=queue.SimpleQueue()
-        self.cancel=threading.Event()
-        self.private=tk.BooleanVar(value=True)
-        self.preview_index=0
-        self.status=tk.StringVar()
-        self.info=tk.StringVar()
-        def row():
-            r=tk.Frame(root,bg='#151517')
-            r.pack(fill='x',padx=24,pady=5)
-            return r
-        def button(r,label,action):
-            tk.Button(r,text=label,command=action,relief='flat',bg='#2e2d30',fg='white',
-                      font=('Segoe UI Semibold',10),padx=12,pady=5).pack(side='left',padx=(0,6))
-        top=row()
-        tk.Label(top,text='EMANCIPATED  /  STUDIO',bg='#151517',fg='#ff884b',
-                 font=('Segoe UI Semibold',16)).pack(side='left')
-        tk.Checkbutton(top,text='Incognito',variable=self.private,command=self.toggle,
-                       bg='#151517',fg='white',selectcolor='#28282b').pack(side='right')
-        r=row()
-        self.model=ttk.Combobox(r,state='readonly',width=29,values=['Image · SD 1.5','Video · AnimateDiff Lightning','Image · SD Turbo','Video · Lightning 2-step'])
-        self.model.current(0)
-        self.model.pack(side='left',padx=(0,10))
-        self.model.bind('<<ComboboxSelected>>',self.select)
-        button(r,'Install',self.install)
-        button(r,'Remove',self.remove)
-        button(r,'Files + license',self.details)
-        tk.Label(row(),textvariable=self.info,bg='#151517',fg='#cbcbcf',justify='left').pack(anchor='w')
-        tk.Label(row(),text='Private previews stay in memory. Save As creates a file. Windows and driver logs are outside Studio.',bg='#151517',fg='#aaaab0').pack(anchor='w')
-        self.prompt=tk.Text(row(),height=3,bg='#202023',fg='white',insertbackground='white',font=('Segoe UI',12),wrap='word')
-        self.prompt.pack(fill='x')
-        r=row()
-        button(r,'Reference',self.reference)
-        button(r,'Clear',self.clear)
-        button(r,'Generate',self.generate)
-        button(r,'Cancel',self.cancel.set)
-        button(r,'Save as',self.save)
-        tk.Label(row(),textvariable=self.status,bg='#151517',fg='#ff9954',wraplength=760).pack(anchor='w')
-        self.preview=tk.Label(root,bg='#151517',fg='#aaaab0',text='Local only   /   Nothing saved until you export')
-        self.preview.pack(expand=True)
-        self.selection=0
-        self.apply_privacy()
-        self.select()
-        self.poll()
-        root.protocol('WM_DELETE_WINDOW',self.close)
 
-    def select(self,event=None):
-        if self.busy:
-            self.model.current(self.selection)
-            return
-        i=self.selection=self.model.current()
-        self.clear()
-        size=sum(n for _,_,n,_ in files(i))/1e9
-        installed=all((folder(k)/p).is_file() for k,p,*_ in files(i))
-        self.info.set(f'{LICENSE[i]}  ·  {size:.2f} GB  ·  '+ ('384×256, 8 frames · 6000 MiB free VRAM' if i in MOTION else '512×512 · 4200 MiB free VRAM')+
-                      ('\nInstalled · verified before rendering' if installed else '\nModel download required'))
+def send(kind, **values):
+    sys.stdout.buffer.write(json.dumps(dict(kind=kind, **values)).encode("ascii")+b"\n")
+    sys.stdout.buffer.flush()
+
+
+def send_media(frames):
+    if len(frames) not in (1,8):
+        raise ValueError("Unexpected frame count")
+    w,h = frames[0].size
+    if (w,h) not in ((512,512),(384,256)) or any(f.size!=(w,h) for f in frames):
+        raise ValueError("Unexpected preview size")
+    output = io.BytesIO()
+    if len(frames)==1:
+        frames[0].save(output,format="PNG")
+    else:
+        frames[0].save(output,format="GIF",save_all=True,append_images=frames[1:],duration=125,loop=0)
+    blob = output.getvalue()
+    send("media", width=w, height=h, frames=len(frames), length=len(blob))
+    sys.stdout.buffer.write(blob)
+    for frame in frames:
+        sys.stdout.buffer.write(frame.convert("RGBA").tobytes())
+    sys.stdout.buffer.flush()
+
+
+def mutex(name):
+    api=ctypes.windll.kernel32
+    api.CreateMutexW.restype=ctypes.c_void_p
+    handle=api.CreateMutexW(None,False,name)
+    if not handle or api.GetLastError()==183:
+        raise ValueError("Another Studio operation is active. Close it before continuing.")
+    return handle
+
+
+def install_dependencies():
+    # No package resolver, builds, custom entry points, or global site packages.
+    import zipfile
+    from urllib.parse import urlsplit
+    target=ROOT/"python"
+    if Path(sys.executable).resolve()!= (target/"python.exe").resolve():
+        raise ValueError("Use the private interpreter")
+    lock=(HERE/"runtime.json").read_bytes()
+    packages=json.loads(lock)
+    dest=target/"packages"
+    dest.mkdir(exist_ok=True)
+    part=ROOT/"runtime.whl.part"
+    try:
+        for row in packages:
+            name=row["name"]
+            url=row["url"]
+            if urlsplit(url).hostname not in ("files.pythonhosted.org","download-r2.pytorch.org") or not url.startswith("https://") or not url.endswith(".whl"):
+                raise ValueError("Unsupported runtime source")
+            size=row["size"]
+            marker=target/("verified-"+row["sha256"])
+            if marker.is_file():
+                continue
+            if shutil.disk_usage(ROOT).free<size+3*1024**3:
+                raise ValueError("Need more free disk space")
+            send("progress",text="Downloading "+name+" "+row["version"])
+            done=0
+            def advance(n):
+                nonlocal done
+                done+=n
+                if done//(32*MB)!=(done-n)//(32*MB):
+                    send("progress",text=f"{name}   {done/MB:.0f} / {size/MB:.0f} MB")
+            with urllib.request.build_opener(SecureRedirect).open(url,timeout=60) as src, part.open("wb") as out:
+                transfer(src,out,size,row["sha256"],threading.Event(),advance)
+            send("progress",text="Installing "+name)
+            with zipfile.ZipFile(part) as wheel:
+                for entry in wheel.infolist():
+                    if entry.is_dir():
+                        continue
+                    parts=entry.filename.split("/")
+                    if parts[0].endswith(".data") and parts[1] in ("purelib","platlib"):
+                        parts=parts[2:]
+                    path=dest.joinpath(*parts)
+                    if not path.resolve().is_relative_to(dest.resolve()):
+                        raise ValueError("Invalid wheel member")
+                    path.parent.mkdir(parents=True,exist_ok=True)
+                    with wheel.open(entry) as src,path.open("wb") as out:
+                        shutil.copyfileobj(src,out,1024*1024)
+            marker.touch()
+        send("progress",text="Checking local media components")
+        import importlib
+        importlib.invalidate_caches()
+        from diffusers import AnimateDiffPipeline, AnimateDiffVideoToVideoPipeline, AutoPipelineForImage2Image
+        import PIL, torch, accelerate, safetensors, transformers
+        (target/"ready").write_text(hashlib.sha256(lock).hexdigest())
+        send("done",text="Media runtime ready")
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def worker():
+    # Only stdin carries request data. No prompt, paths or pixels on the command line.
+    source=sys.stdin.buffer
+    msg=json.loads(source.readline(65536))
+    op=msg["op"]
+    i=msg["index"]
+    length=msg["length"]
+    if not 0<=i<len(CAT) or not 0<=length<=24*MB:
+        raise ValueError("Invalid request")
+    raw=source.read(length)
+    if len(raw)!=length:
+        raise ValueError("Incomplete reference")
+    # Rust holds the pipe open. A broken parent releases the CUDA context too.
+    def watch():
+        if not os.read(sys.stdin.fileno(),1):
+            os._exit(1)
+    threading.Thread(target=watch,daemon=True).start()
+    mutex("Local\\Emancipated.Worker."+hashlib.sha256(str(ROOT).lower().encode()).hexdigest())
+    for index,c in enumerate(CAT):
+        for name in c["files"]:
+            (folder(index)/(name+".part")).unlink(missing_ok=True)
+    cancel=threading.Event()
+    status=lambda text:send("progress",text=text)
+    if op=="dependencies":
+        install_dependencies()
+    elif op=="inspect":
         try:
-            self.status.set(f'{free_memory()} MiB free · '+('Runtime ready' if RUNTIME.exists() else 'Set up the local Python runtime before generating.'))
+            free=free_memory()
         except Exception:
-            self.status.set('NVIDIA memory check unavailable')
-
-    def details(self):
-        w=tk.Toplevel(self.root)
-        t=tk.Text(w,wrap='word',width=94,height=29)
-        t.pack()
-        for i in deps(self.selection):
-            t.insert('end',f"{LICENSE[i]}\nhttps://huggingface.co/{CAT[i]['repo']}/tree/{CAT[i]['revision']}\n")
-            for p,(n,h) in CAT[i]['files'].items():
-                t.insert('end',f'{p}   {n} bytes\nSHA-256 {h}\n')
-        t.configure(state='disabled')
-
-    def install(self):
-        if self.busy:return
-        i=self.selection
-        if messagebox.askokcancel('Download model',self.info.get()+'\nReview Files + License first. Download verified files from Hugging Face? No prompts or images are sent.'):
-            self.run(lambda status:prepare(i,True,self.cancel,status))
-
-    def remove(self):
-        if self.busy:return
-        i=self.selection
-        if messagebox.askyesno('Remove local weights?',NAMES[i]+(' is also required for video.' if i==0 else '')+' Remove from this device?'):
-            for path in CAT[i]['files']:
-                (folder(i)/path).unlink(missing_ok=True)
-            self.select()
-
-    def reference(self):
-        if self.busy:return
-        path=filedialog.askopenfilename(filetypes=[('Still image','*.png *.jpg *.jpeg')])
-        if path:
-            try:
-                image=load_reference(path,(384,256) if self.selection in MOTION else (512,512))
-                self.frames=[]
-                self.path=image
-                self.show(image)
-                self.status.set('Reference loaded locally. Clear to return to text only.')
-            except Exception:
-                self.status.set('Could not read image. Check runtime, format and size.')
-
-    def generate(self):
-        if self.busy:return
-        text=self.prompt.get('1.0','end').strip()
-        if not text:return
-        i=self.selection
-        ref=self.path
-        self.run(lambda status:render(i,text,ref,self.cancel,status))
-
-    def run(self,fn):
-        self.busy=True
-        self.cancel.clear()
-        self.status.set('Starting…')
-        def work():
-            try:
-                result=fn(lambda s:self.events.put(('progress',s)))
-                check(self.cancel)
-                self.events.put(('done',result))
-            except ImportError:
-                self.events.put(('error','Missing runtime. Follow the Studio setup instructions.'))
-            except (ValueError,InterruptedError) as e:
-                self.events.put(('error',str(e)[:140]))
-            except Exception as e:
-                self.events.put(('error',type(e).__name__+' · Check runtime, model files and available memory.'))
-        threading.Thread(target=work,daemon=True).start()
-
-    def poll(self):
-        while not self.events.empty():
-            key,data=self.events.get()
-            if key!='progress':
-                self.busy=False
-            if key=='done':
-                if data:
-                    self.frames=data
-                    self.play(data,0)
-                    self.status.set('Ready · Save As to export')
-                else:
-                    self.select()
-            else:self.status.set(data)
-        self.root.after(100,self.poll)
-
-    def show(self,image):
-        from PIL import ImageTk
-        image=image.copy()
-        image.thumbnail((512,320))
-        self.photo=ImageTk.PhotoImage(image)
-        self.preview.configure(image=self.photo,text='')
-
-    def play(self,frames,n):
-        if frames is not self.frames:return
-        self.show(frames[n])
-        if len(frames)>1:self.root.after(125,self.play,frames,(n+1)%len(frames))
-
-    def save(self):
-        if not self.frames or self.busy:return
-        video=len(self.frames)>1
-        ext='.gif' if video else '.png'
-        path=filedialog.asksaveasfilename(defaultextension=ext,filetypes=[('Animation' if video else 'Image','*'+ext)])
-        if path:
-            if video:self.frames[0].save(path,format='GIF',save_all=True,append_images=self.frames[1:],duration=125,loop=0)
-            else:self.frames[0].save(path,format='PNG')
-
-    def apply_privacy(self):
-        import ctypes
-        self.root.update_idletasks()
-        hwnd=int(self.root.frame(),16)
-        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd),17 if self.private.get() else 0)
-        self.root.title('Emancipated  /  Studio' + ('  /  Incognito' if self.private.get() else ''))
-
-    def toggle(self):
-        if self.busy:self.private.set(not self.private.get())
+            free=None
+        ready=[all((folder(k)/p).is_file() and (folder(k)/p).stat().st_size==n
+                   for k,p,n,_ in files(j)) for j in range(len(CAT))]
+        send("info",ready=ready,free=free)
+    elif op=="install":
+        prepare(i,True,cancel,status)
+        send("done",text="Installed and verified")
+    elif op=="remove":
+        for name in CAT[i]["files"]:
+            (folder(i)/name).unlink(missing_ok=True)
+        send("done",text="Model removed")
+    elif op in ("reference","generate"):
+        ref=load_reference(raw,(384,256) if i in MOTION else (512,512)) if raw else None
+        if op=="reference":
+            if ref is None:
+                raise ValueError("Select an image")
+            send_media([ref])
         else:
-            self.clear()
-            self.apply_privacy()
+            mutex("Local\\Emancipated.Media")
+            prompt=msg["prompt"].strip()
+            if not prompt or len(prompt)>4000:
+                raise ValueError("Enter a prompt up to 4000 characters")
+            send_media(render(i,prompt,ref,cancel,status))
+    else:
+        raise ValueError("Unsupported operation")
 
-    def clear(self):
-        if self.busy:return
-        self.prompt.delete('1.0','end')
-        self.frames=[]
-        self.path=''
-        self.photo=None
-        self.preview.configure(image='',text='Local only   /   Nothing saved until you export')
-        self.status.set('')
 
-    def close(self):
-        self.cancel.set()
-        self.root.destroy()
-
-if __name__=='__main__':
-    import ctypes
-    ctypes.windll.kernel32.CreateMutexW.restype=ctypes.c_void_p
-    lock=ctypes.windll.kernel32.CreateMutexW(None,False,"Local\\Emancipated.Media")
-    if not lock or ctypes.windll.kernel32.GetLastError()==183:sys.exit(1)
-    window=tk.Tk()
-    app=Window(window)
-    if '--check' in sys.argv:
-        app.prompt.insert("1.0","synthetic")
-        app.frames=["sample"]
-        app.private.set(False)
-        app.toggle()
-        assert not app.frames and not app.prompt.get('1.0','end').strip()
-        app.model.current(1)
-        app.select()
-        assert "384" in app.info.get()
-        app.private.set(True)
-        app.path=object()
-        app.toggle()
-        assert not app.path and not app.frames
-        app.model.current(3)
-        app.select()
-        assert "384" in app.info.get()
-        window.after(250,app.close)
-    window.mainloop()
+if __name__=="__main__":
+    try:
+        worker()
+    except ImportError:
+        send("error",text="A media component is missing. Choose Set up runtime to retry.")
+    except ValueError as e:
+        send("error",text=str(e)[:150] if type(e) is ValueError else "Invalid data")
+    except Exception as e:
+        send("error",text=type(e).__name__+" · Check format, model files, connection and memory.")

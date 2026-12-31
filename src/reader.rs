@@ -252,3 +252,93 @@ fn synthetic_latest_only() {
     ring.stop.store(true, Ordering::Release);
     assert!(!alive(p));
 }
+
+#[test]
+#[ignore = "Creates one visible, synthetic Tk window for local Windows OCR. No desktop or user window."]
+fn synthetic_capture_latency() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+    };
+    let mut child = Command::new("python.exe")
+        .args([
+            "-I",
+            "-B",
+            "-c",
+            r#"
+import tkinter as tk, threading, queue, sys
+r=tk.Tk()
+r.title("Emancipated synthetic OCR test - capture active")
+r.geometry("550x180")
+box=tk.Label(r,text="Garden notes",font=("Segoe UI",32),fg="black",bg="white")
+box.pack(fill="both",expand=True)
+q=queue.Queue()
+def read():
+    for word in sys.stdin:
+        q.put(word.strip())
+    q.put(None)
+def tick():
+    if not q.empty():
+        word=q.get()
+        if word is None:
+            r.destroy()
+            return
+        box.configure(text=word)
+    r.after(10,tick)
+r.update()
+print(int(r.frame(),16),flush=True)
+threading.Thread(target=read,daemon=True).start()
+r.after(20000,r.destroy)
+tick()
+r.mainloop()
+"#,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let hwnd = line.trim().parse::<isize>().unwrap();
+    let mut reader = Reader::default();
+    reader.selected = Some(Target(hwnd, child.id(), "Synthetic".into()));
+    reader.start(hwnd);
+    let (state, worker) = reader.running.as_ref().unwrap();
+    let mut times = vec![];
+    let mut ocr = vec![];
+    for word in ["Garden", "Summer", "Ocean", "Winter"]
+        .into_iter()
+        .cycle()
+        .take(12)
+    {
+        let start = Instant::now();
+        writeln!(child.stdin.as_mut().unwrap(), "{word} notes").unwrap();
+        loop {
+            *state.heartbeat.lock().unwrap() = Instant::now();
+            let (snapshot, ms, _) = state.latest.lock().unwrap().clone();
+            if snapshot.to_lowercase().contains(&word.to_lowercase()) {
+                times.push(start.elapsed().as_millis());
+                ocr.push(ms);
+                break;
+            }
+            if worker.is_finished() || start.elapsed() > Duration::from_secs(3) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if worker.is_finished() {
+            break;
+        }
+    }
+    reader.pause();
+    let (_, thread) = reader.running.take().unwrap();
+    let code = thread.join().unwrap();
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    times.sort();
+    ocr.sort();
+    println!("Synthetic window: status {code}, change to context ms {times:?}, OCR ms {ocr:?}");
+    assert_eq!(times.len(), 12);
+}

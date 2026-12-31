@@ -23,6 +23,8 @@ pub struct Library {
 
     #[serde(default)]
     pub light: bool,
+    #[serde(default)]
+    pub follow_system: bool,
     pub chats: Vec<Chat>,
     pub memory: String,
     pub model: usize,
