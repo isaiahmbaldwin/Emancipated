@@ -26,18 +26,8 @@ jobs:
       - name: Pack
         shell: pwsh
         run: |
-          $out = New-Item -ItemType Directory Emancipated/app -Force
-          Copy-Item target/release/emancipated.exe, target/release/emancipated-cli.exe $out
-          Copy-Item Setup.cmd, install.ps1, prepare.ps1, assets.json, LICENSE, README.md, fonts, studio Emancipated -Recurse
-          # The licenses of the Rust libraries inside the programs.
-          (cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json).packages | Where-Object source | ForEach-Object {
-            "===== $($_.name) $($_.version) ($($_.license))"
-            Get-ChildItem (Split-Path $_.manifest_path) -File | Where-Object Name -match '^(LICEN[SC]E|COPYING|NOTICE)' | Get-Content
-          } | Set-Content Emancipated/THIRD-PARTY-LICENSES.txt
-          Compress-Archive Emancipated Emancipated.zip
-          # One file to double-click: the setup program with the package at its end.
-          cmd /c copy /b target\release\emancipated-setup.exe+Emancipated.zip Emancipated-Setup.exe
-          tar.exe -tf Emancipated-Setup.exe | Select-String 'Setup.cmd' -Quiet | ForEach-Object { if (!$_) { throw 'The setup file is not readable' } }
+          .\package.ps1 -Output dist\release
+          Copy-Item dist\release\Emancipated.zip, dist\release\Emancipated-Setup.exe .
       # A clean PC, as a new user has: the app only, then a check that it starts.
       - name: Install it like a new user
         shell: cmd

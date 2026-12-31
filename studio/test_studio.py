@@ -56,6 +56,7 @@ class StudioTest(unittest.TestCase):
         class Boundary(Exception):
             pass
         torch, diffusers = MagicMock(), MagicMock()
+        torch.cuda.mem_get_info.return_value=(6000*1024**2,8192*1024**2)
         modules = {'torch': torch, 'diffusers': diffusers, 'safetensors.torch': MagicMock()}
         with patch.dict('sys.modules', modules), patch.object(studio, 'prepare'), \
                 patch.object(studio, 'free_memory', return_value=7200):

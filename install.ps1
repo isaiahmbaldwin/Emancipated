@@ -26,16 +26,7 @@ if ($built -ne 'app') {
     if ($Prepared) { cargo build --release --locked --offline } else { cargo build --release --locked }
     if ($LASTEXITCODE -ne 0) {throw "Rust build failed"}
 }
-# The C++ runtime from Microsoft, which many PCs already have.
-if ('msvcp140.dll','vcruntime140_1.dll','vcomp140.dll' | Where-Object { !(Test-Path "$env:SystemRoot\System32\$_") }) {
-    Write-Output 'Installing the Microsoft Visual C++ runtime. Windows will ask for permission.'
-    $redist=Join-Path $PSScriptRoot 'packages\vc_redist.x64.exe'
-    curl.exe --fail --silent --show-error --location --proto '=https' --retry 3 -o $redist 'https://aka.ms/vs/17/release/vc_redist.x64.exe'
-    $signed=Get-AuthenticodeSignature $redist
-    if ($signed.Status -ne 'Valid' -or $signed.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {throw 'The Visual C++ runtime download is not signed by Microsoft.'}
-    # 3010 means installed, restart later. 1638 means a newer one is there.
-    if ((Start-Process $redist -ArgumentList '/install','/passive','/norestart' -Wait -PassThru).ExitCode -notin 0,1638,3010) {throw 'The Visual C++ runtime was not installed.'}
-}
+# Release builds carry the signed app-local Microsoft release DLLs.
 $dest=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Emancipated'
 $exe=Join-Path $dest 'Emancipated.exe'
 if (Get-Process -Name 'Emancipated' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {
@@ -44,6 +35,17 @@ if (Get-Process -Name 'Emancipated' -ErrorAction SilentlyContinue | Where-Object
 }
 if (Get-Process -Name 'Emancipated-1.1' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {throw "Close the updated build before reinstalling."}
 foreach ($dir in 'runtime\whisper','runtime\voice','models') { [void](New-Item -ItemType Directory -Force -Path (Join-Path $dest $dir)) }
+if ($built -eq 'app') {
+    foreach ($file in Get-ChildItem -LiteralPath $built -Filter '*.dll' -File) {
+        $sig=Get-AuthenticodeSignature -LiteralPath $file.FullName
+        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {throw "Invalid app-local runtime signature: $file"}
+        foreach ($sub in '.','runtime','runtime\voice','runtime\whisper') {
+            $target=Join-Path (Join-Path $dest $sub) $file.Name
+            if ((Test-Path $target) -and (Get-FileHash $target).Hash -eq (Get-FileHash $file.FullName).Hash){continue}
+            Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+        }
+    }
+}
 foreach ($asset in $assets) {
     $file=$asset.Name
     if ($file.StartsWith('native/')) { continue }
@@ -66,7 +68,7 @@ if ((Test-Path 'models\kokoro') -and !(Test-Path (Join-Path $dest 'models\kokoro
 $studioDir=Join-Path $dest 'studio'
 [void](New-Item -ItemType Directory -Force -Path $studioDir)
 Copy-Item -LiteralPath 'studio/studio.py','studio/weights.json','studio/runtime.json','studio/prepare-runtime.ps1' -Destination $studioDir -Force
-Copy-Item -LiteralPath 'fonts/inter-OFL.txt' ,'fonts/archivo-OFL.txt' -Destination $dest -Force
+Copy-Item -LiteralPath 'fonts/inter-OFL.txt' ,'fonts/archivo-OFL.txt','fonts/lucide-LICENSE.txt' -Destination $dest -Force
 Copy-Item -LiteralPath "$built\emancipated.exe" -Destination $exe -Force
 $cli=Join-Path $dest 'emancipated-cli.exe'
 try { Copy-Item -LiteralPath "$built\emancipated-cli.exe" -Destination $cli -Force }

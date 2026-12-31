@@ -6,7 +6,7 @@ A private AI app for Windows. Chat, talk on a call, dictate, and let an AI work 
 
 You need 64-bit Windows 11 with current updates. An NVIDIA card with 8 GB of memory is recommended. Without one, models run on the processor and are much slower.
 
-1. Download `Emancipated-Setup.exe` from [Releases](https://github.com/isaiahmbaldwin/Emancipated/releases) and double-click it. If Windows says it protected your PC, choose **More info**, then **Run anyway**.
+1. Download `Emancipated-Setup.exe` from [Releases](https://github.com/isaiahmbaldwin/Emancipated/releases) and double-click it. Check the source and signature or attestation before opening a download.
 2. Press a letter to choose what to install:
 
 | Choice | Includes | Download | Free space needed |
@@ -19,7 +19,7 @@ You need 64-bit Windows 11 with current updates. An NVIDIA card with 8 GB of mem
 
 If you would rather not run an unsigned program, `Emancipated.zip` has the same files with a readable **Setup.cmd**.
 
-If setup is interrupted, run it again and it continues. It installs for your Windows account only, in `%LOCALAPPDATA%\Programs\Emancipated`. Windows asks for administrator permission only if Microsoft's Visual C++ runtime is missing.
+If setup is interrupted, run it again and it continues. It installs for your Windows account only, in `%LOCALAPPDATA%\Programs\Emancipated`. Release packages include app-local Microsoft Visual C++ runtime libraries. No global Python installation, PATH changes or Rust compiler are required to run the packaged app.
 
 **Is it safe?** Releases are built by [GitHub from this source](.github/workflows/release.yml). Setup gets the models and runtimes from their public sources and refuses any file whose SHA-256 does not match [assets.json](assets.json). The app is not code-signed, so Windows may say it does not recognize it. To check that a download was built here, run `gh attestation verify Emancipated-Setup.exe --repo isaiahmbaldwin/Emancipated`.
 
@@ -31,7 +31,7 @@ If setup is interrupted, run it again and it continues. It installs for your Win
 
 ## Use
 
-Open **Emancipated** from Start. **Help** at the bottom of the sidebar explains every feature inside the app. Choose a model next to Effort in the message box, enter a prompt, and press Enter. Shift+Enter adds a line, Esc stops generation, and Ctrl+N starts a fresh chat in the current mode. Retry replaces the last answer using the current model and effort. Select a chat in the sidebar to resume it, or right-click it to rename or delete it. The model that answers first also names the chat. The logo opens a new chat. The microphone under the message box turns speech into text for you to check and send. Search covers titles, questions and replies.
+Open **Emancipated** from Start. **Settings → Help** opens the guide. **Settings → General** offers Dark, Light and System. Use Ctrl+, to open Settings. Choose a model next to Effort in the message box, enter a prompt, and press Enter. Shift+Enter adds a line, Esc stops generation, and Ctrl+N starts a fresh chat in the current mode. Retry replaces the last answer using the current model and effort. Select a chat in the sidebar to resume it, or right-click it to rename or delete it. The model that answers first also names the chat. The logo opens a new chat. The microphone under the message box turns speech into text for you to check and send. Search covers titles, questions and replies.
 
 | Local model | Approximate file size | Quick | Balanced | Deep |
 | --- | ---: | --- | --- | --- |
@@ -64,11 +64,19 @@ By default the agent asks before each command, file write, web search and page f
 
 `search` sends the query to DuckDuckGo's instant-answer API and, if that has nothing, to Wikipedia. `web` fetches an HTTPS page and keeps its text. Inference stays on this PC. Commands the agent runs can also go online by themselves. One request can take up to 16 steps, and older tool output is dropped to fit the 8,192-token context.
 
+### Agent notebook
+
+Under **Settings → Agent**, enable reviewed notes for the active project. Non-project chats have a separate scope. Approve a topic and one fact, preference, correction or task summary. Up to four matching notes (under 1,400 bytes combined) can accompany local Agent requests with confirmation enabled. The latest reviewed value for a topic replaces a conflicting one and marks older values stale. Review after 90 days. Edit, forget, reset the current scope or explicitly export a plaintext JSON copy to the Windows profile. Exports are outside vault protection. Avoid sensitive content.
+
+Skills are reviewed patterns for summaries, comparisons and checklists. Choose the pattern that worked after a local task. **Use as draft** inserts text into an empty composer and never sends it. No commands, screen data or tool results are learned. This notebook is independent of regular chat memory. Private sessions, cloud requests and autonomous actions skip retrieval.
+
 ## Concurrent chat and local media preview
 
 Switch regular chats during replies. Enter queues a follow-up and Shift+Enter inserts a newline. Send Now requests cancellation, keeps returned text and starts a new turn ahead of the queue. Stop clears that queue. Four regular streams and eight queued messages per chat bound memory use. Local inference runs serially. Calls, actions and private sessions stay in the foreground.
 
-**Studio** opens a local Python window from Rust. Close it to resume chat. With Python 3.12 x64 and Tk installed, run **studio/prepare-runtime.ps1** once to install the optional PyTorch CUDA and Diffusers environment. Allow 12 GiB for setup in addition to weights. The script prints the resulting runtime size. No weights download automatically.
+**Studio** lives in the sidebar (Ctrl+Shift+S). Finish active inference first. Chat releases its model before entering Studio. Leaving clears the media session. A hidden, short-lived Python process performs one local operation through pipes with bounded inputs and outputs. No Tk window, exposed service, account, or developer tools are needed.
+
+On Windows 11 x64 choose **Set up runtime** in Studio. This optional download uses [Python 3.12.10 embedded](https://www.python.org/downloads/release/python-31210/) and 33 pinned binary wheels from PyPI and the [official PyTorch CUDA 12.8 index](https://pytorch.org/get-started/previous-versions/). Each file is checked against a SHA-256 digest before extraction. Allow 16 GiB free during installation. Runtime downloads total 3.53 GB, occupying about 7.62 GB installed. Model files are additional. The starter pair adds 3.65 GB for roughly 11.27 GB installed in total, excluding the main app, chat models and filesystem overhead. CUDA media generation needs an NVIDIA GPU with a compatible driver. Local text chat has a slower CPU fallback. Inference uses local safetensors without remote Python modules.
 
 | Model | Total files | Defaults |
 | --- | ---: | --- |
@@ -76,9 +84,9 @@ Switch regular chats during replies. Enter queues a follow-up and Shift+Enter in
 | [AnimateDiff Lightning](https://huggingface.co/ByteDance/AnimateDiff-Lightning) | 3.650 GB including SD 1.5 | 384 × 256, 8 frames, 4 steps or optional 2-step adapter |
 | [SD Turbo](https://huggingface.co/stabilityai/sd-turbo/blob/main/LICENSE.md) | 2.582 GB | 512 square, 1 text step, review noncommercial terms |
 
-**Files + License** lists revisions and checksums. Install, cancel or remove weights individually. Each video adapter adds 908 MB to SD 1.5. Removing the base disables both. Studio checks disk space and verifies files before use. CPU offloading needs system RAM. The NVIDIA free memory checks of 4200 MiB for images and 6000 MiB for video are estimates. Peak memory and speed remain unverified.
+**Model files** lists revisions and checksums. Install, cancel or remove weights individually. Each video adapter adds 908 MB to SD 1.5. Removing the base disables both. Studio checks disk space and verifies files before use. CPU offloading needs system RAM. The NVIDIA free memory checks of 4200 MiB for images and 6000 MiB for video are estimates. Peak memory and speed remain unverified.
 
-**Reference** accepts a JPEG or PNG up to 24 MB and 16 megapixels. For animation the [video-to-video pipeline](https://huggingface.co/docs/diffusers/api/pipelines/animatediff) starts from a repeated still, so the first frame may change. Clear returns to text only. Save As exports PNG or GIF. Incognito starts on and requests capture exclusion. Both modes keep prompts, references and previews in memory only. Switching modes clears them. Only weights use temporary download files, cleaned at startup. OS dialogs, paging, driver logs, clipboard, existing files and exports are outside this guarantee.
+**Reference** accepts a JPEG or PNG up to 24 MB and 16 megapixels. For animation the [video-to-video pipeline](https://huggingface.co/docs/diffusers/api/pipelines/animatediff) starts from a repeated still, so the first frame may change. Clear returns to text only. Export writes PNG or GIF. Incognito starts on and requests capture exclusion. Both modes keep prompts, references and previews in memory only. Switching modes clears them. Interrupted model parts are removed at the next worker start. Incomplete runtime packages resume at package boundaries on retry. OS dialogs, paging, driver logs, clipboard, existing files and exports are outside this guarantee.
 
 ## Freebird
 
@@ -86,7 +94,7 @@ Switch regular chats during replies. Enter queues a follow-up and Shift+Enter in
 
 In **Settings → Voice**, save, edit or reset vocabulary and optional examples. A line like **pasivity | Passivity | pass iv ity** changes one exact word in dictation and adjusts read-aloud pronunciation. A corrected Freebird command waits for review. Enable reviewed examples to use **calendar => prefer week view** for relevant local tasks. Plain preference lines apply generally. Keep secrets out. Examples are hints, never permissions. Incognito skips them. There is no retraining or automatic replay.
 
-**Window Reader** is separate from **Start Agent**. Pick one window and start, pause or stop. [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/uwp/audio-video-camera/screen-capture) supplies a two-frame pool. Local OCR reads changed frames at 400–1600 ms intervals. Minimizing or resizing the target ends capture. Ask Local summarizes up to 4096 UTF-16 units with the selected local chat model without tools. Closing the reader discards the session.
+**Window Reader** is separate from **Start Agent**. Pick one window and start, pause or stop. [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/uwp/audio-video-camera/screen-capture) supplies a two-frame pool. Local OCR reads changed frames at 160–1600 ms intervals. Minimizing or resizing the target ends capture. Ask Local summarizes up to 4096 UTF-16 units with the selected local chat model without tools. Closing the reader discards the session.
 
 Voice uses local recognition with a rolling five-second preview during longer utterances. Only the final transcript feeds the conversation. [OpenAI Realtime](https://platform.openai.com/docs/guides/realtime) and [Anthropic vision](https://docs.anthropic.com/en/docs/build-with-claude/vision) were reviewed for comparison. Neither powers local dictation or the reader. The table below describes the separate action agent.
 
@@ -202,3 +210,8 @@ Open [style-kit/index.html](style-kit/index.html) in a browser for the app's col
 Emancipated is under the [MIT License](LICENSE). Models, runtimes and fonts keep their own licenses, linked above. Check a model's license before commercial use.
 
 To report a security problem, use **Report a vulnerability** on the repository's Security tab rather than a public issue.
+
+
+### Building a local Windows package
+
+Build the release binaries in a licensed Windows x64 Visual Studio 2022 environment with the release CRT and OpenMP redistributables available. Run **package.ps1** with PowerShell 7 after the locked release build. The script packages an allowlist, verifies Microsoft signatures, includes third-party notices and checks the appended archive. Use a fresh output folder per build. See [Microsoft redistribution terms](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution). The outline glyphs come from [Lucide](https://lucide.dev/license), lucide-static 0.468.0 under ISC and MIT. See fonts/lucide-LICENSE.txt. Model and optional media package files are downloaded separately and retain their own licenses.

@@ -113,6 +113,13 @@ def render(index, prompt, reference, cancel, status):
     from safetensors.torch import load_file
     if not torch.cuda.is_available():
         raise ValueError('CUDA runtime required')
+    # Leave room for the desktop and other GPU clients. Never evict another process.
+    available,total=torch.cuda.mem_get_info()
+    if isinstance(total,int):
+        limit=min(available-1024**3,total*3//4)
+        if limit<=0:
+            raise ValueError("GPU memory pressure")
+        torch.cuda.set_per_process_memory_fraction(limit/total)
     options=dict(torch_dtype=torch.float16,variant='fp16',local_files_only=True,use_safetensors=True)
     base=AutoPipelineForText2Image.from_pretrained(str(folder(0 if index in MOTION else index)),**options)
     def step(pipe, i, t, values):
