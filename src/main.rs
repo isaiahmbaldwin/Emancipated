@@ -1287,17 +1287,30 @@ impl App {
         self.inner = false;
         self.dialog = Some(Dialog::Freebird);
     }
+    // Never use a saved desktop provider as a fallback for a missing voice model.
+    fn freebird_target(&self) -> Option<usize> {
+        if self.data.free_voice {
+            return self.voice_model().map(|i| LOCAL + i);
+        }
+        let i = self.data.brain;
+        match i.checked_sub(LOCAL) {
+            Some(m) => (m < self.model_count() && self.model_ready(m)).then_some(i),
+            None => CLOUD.get(i).filter(|_| self.model_ready(PLAN + i)).map(|_| i),
+        }
+    }
     fn begin_freebird(&mut self, ctx: &Context) {
+        let Some(which) = self.freebird_target() else {
+            self.notice = "Choose an available model for this mode.".into();
+            return;
+        };
         self.stop_voice();
         self.dialog = None;
         self.notice.clear();
         let draft = std::mem::take(&mut self.input);
-        let chat_index = self.data.free_voice.then(|| self.voice_model()).flatten();
-        let which = chat_index.map_or(self.data.brain, |i| LOCAL + i);
         let make: Box<dyn Fn() -> Result<Brain, String> + Send> = match which.checked_sub(LOCAL) {
-            None => Box::new(move || Brain::freebird(&CLOUD[which.min(CLOUD.len() - 1)])),
+            None => Box::new(move || Brain::freebird(&CLOUD[which])),
             Some(i) => {
-                let (tx, i) = (self.tx.clone(), i.min(self.model_count() - 1));
+                let tx = self.tx.clone();
                 let (name, file) = (self.spec(i).name, self.spec(i).file);
                 let (template, budget) = (self.spec(i).template, self.spec(i).budget);
                 Box::new(move || {
@@ -1330,7 +1343,7 @@ impl App {
             )
         });
         desktop::light_cards(self.data.light);
-        let chat = chat_index.is_some();
+        let chat = self.data.free_voice;
         if chat {
             let _ = self.tx.send(Job {
                 route: None,
@@ -1862,33 +1875,28 @@ impl App {
             self.dialog = Some(Dialog::Reader);
         }
         self.hands_free_setting(ui, c);
-        if !self.data.free_voice {
-            preference(
-                ui,
-                &mut self.voice_start,
-                "Start with microphone on for this session",
-                c,
-            );
-        }
-        ui.label(text("Local speech recognition. Stop cancels the task and microphone. Close returns to chat.",13.,c.dim));
-        if self.data.free_voice && self.voice_model().is_some() {
+        if self.data.free_voice {
             ui.label(text(
-                "Hands-free chat is selected. Turn it off to return to desktop mode.",
+                "Desktop mode is paused. Turn hands-free chat off to use Claude, GPT or another desktop model.",
                 14.,
                 c.iris,
             ));
             return;
         }
-        ui.label(text("Freebird works in your real apps for you: it sees the screen and uses the mouse, keyboard, files and commands. It asks before it sends, deletes, buys, installs or runs anything.",14.,c.dim));
-        ui.label(text("With Claude or ChatGPT, pictures of your screen and the text of your requests go to that company under your own account. Close anything you do not want seen. Local models send nothing.",13.,c.dim));
-        ui.label(
-            text(
-                format!("Selected · {}", self.brain_name(self.data.brain)),
-                14.,
-                c.accent,
-            )
-            .font(ui_font(14.)),
+        ui.add_space(5.);
+        let selected = self.freebird_target().map_or_else(
+            || "Choose an available model".to_owned(),
+            |i| self.brain_name(i),
         );
+        ui.label(text(format!("Desktop mode · {selected}"), 15., c.accent));
+        preference(
+            ui,
+            &mut self.voice_start,
+            "Start desktop mode with microphone on for this session",
+            c,
+        );
+        ui.label(text("Freebird can see your screen, use apps, edit files and run commands. Stop cancels the task and microphone.", 14., c.dim));
+        ui.label(text("Claude and GPT receive screen images and requests through your account. Close private windows first. Sign-in, access and plan limits are checked by the provider.", 13., c.dim));
         for (i, b) in CLOUD.iter().enumerate() {
             let ready = self.model_ready(PLAN + i);
             let detail = if ready { b.detail } else { missing(b.claude) };
@@ -3985,7 +3993,9 @@ self.connections(ui,c);}
             }
             ui.add_space(6.);
             ui.horizontal(|ui|{
-                let action_hit=ui.add(Button::new(text(action,13.,c.page).font(ui_font(13.))).corner_radius(18).fill(if matches!(d,Dialog::Delete|Dialog::Remove(_)|Dialog::DropProject(_)|Dialog::Erase){c.down}else{c.ink}).min_size(vec2(80.,38.)));
+                let can_start=d!=Dialog::Freebird || (self.freebird_target().is_some() && (!self.data.free_voice || (self.catalog.speech_ready() && Voice::installed(&self.root))));
+                let action=if d==Dialog::Freebird && self.data.free_voice {"Start local voice chat"}else{action};
+                let action_hit=ui.add_enabled(can_start, Button::new(text(action,13.,c.page).font(ui_font(13.))).corner_radius(18).fill(if matches!(d,Dialog::Delete|Dialog::Remove(_)|Dialog::DropProject(_)|Dialog::Erase){c.down}else{c.ink}).min_size(vec2(80.,38.)));
                 if action_hit.clicked(){
                     match d {
                         Dialog::Skill(i)=>{

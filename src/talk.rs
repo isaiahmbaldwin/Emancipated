@@ -46,7 +46,7 @@ impl App {
     pub(super) fn hands_free_setting(&mut self, ui: &mut Ui, c: Palette) {
         let current = self.voice_model();
         ui.horizontal_wrapped(|ui| {
-            ui.label("Local voice model");
+            ui.label("Hands-free chat · local model");
             ComboBox::from_id_salt("handsfree-local")
                 .selected_text(current.map_or("Choose model".to_string(), |i| {
                     self.model_name(i).to_string()
@@ -86,8 +86,8 @@ impl App {
             }
         });
         ui.label(text(if available{
-            "Opening Freebird starts the mic. Local Whisper sends completed phrases to local chat. No desktop actions or screen sharing. Nearby voices can be heard. Tap the mic to mute."
-        }else{"Choose an installed voice model above and set up speech in Voice."},13.,c.dim));
+            "When enabled, opening Freebird starts the mic. Local Whisper sends phrases only to this model. No desktop actions or screen sharing. Nearby speech can trigger replies. Tap the mic to mute."
+        }else{"For hands-free chat, choose a local model and set up speech in Settings → Voice."},13.,c.dim));
     }
     pub(super) fn send_talk(&mut self, question: &str) {
         let Some(index) = self.voice_model() else {
@@ -185,6 +185,7 @@ impl App {
                             .into()
                 }
             }
+            #[cfg(not(test))]
             desktop::note(&engine::cap(p.answer.clone(), 800));
             talk.active = None;
             f.busy = false;
@@ -197,6 +198,7 @@ impl App {
             && p.last
                 .is_none_or(|t| t.elapsed() >= Duration::from_millis(65))
         {
+            #[cfg(not(test))]
             desktop::note(&engine::cap(p.answer.clone(), 800));
             p.dirty = false;
             p.last = Some(Instant::now());
@@ -207,6 +209,81 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_picker_preserves_provider_across_voice_chat() {
+        let ctx = Context::default();
+        setup(&ctx);
+        let (tx, jobs) = mpsc::channel();
+        let folder = std::env::temp_dir().join("freebird-picker-synthetic");
+        let mut app = App::with_channels(folder, tx, mpsc::channel().1);
+        app.clouds = [true, true];
+        app.catalog.ready[4] = true;
+        app.data.voice_chat_file = Some(app.spec(4).file);
+        let draw = |app: &mut App, events| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(rect(0., 0., 800., 1800.)),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| app.freebird_setup(ui, app.pal()));
+                },
+            )
+        };
+        for i in [3, 0, 1, 2, 4] {
+            let pos = draw(&mut app, vec![])
+                .shapes
+                .into_iter()
+                .find_map(|s| match s.shape {
+                    Shape::Text(t) if t.galley.text() == CLOUD[i].name => {
+                        Some(t.pos + t.galley.size() / 2.)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            for pressed in [false, true, false] {
+                draw(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            let target = app.freebird_target().unwrap();
+            assert_eq!(target, i);
+            assert_eq!(CLOUD[target].claude, i < 3);
+            // Exercise a reply at the model boundary only. No Session, screen or vendor process.
+            let mut mock = Brain::local(Box::new(|_, msgs, _, emit| {
+                assert_eq!(msgs.last().unwrap().text, "What color is a lemon?");
+                emit("Yellow.");
+                Ok("Yellow.".into())
+            }));
+            let mut displayed = String::new();
+            mock.turn(
+                "What color is a lemon?",
+                None,
+                &AtomicBool::new(false),
+                &mut |t| displayed.push_str(t),
+            )
+            .unwrap();
+            assert_eq!(displayed, "Yellow.");
+            app.data.free_voice = true;
+            assert_eq!(app.freebird_target(), Some(LOCAL + 4));
+            app.data.free_voice = false;
+            assert_eq!(app.freebird_target(), Some(i));
+            assert!(app.free.is_none() && app.mic.is_none() && jobs.try_recv().is_err());
+        }
+        app.clouds = [false, false];
+        assert_eq!(app.freebird_target(), None);
+    }
+
     #[test]
     fn speech_is_ephemeral_tool_free_and_cancellable() {
         let ctx = Context::default();
@@ -232,6 +309,7 @@ mod tests {
                 && warm.direct.is_none()
         );
         assert!(app.mic.is_none());
+        assert_eq!(app.freebird_target(), Some(LOCAL + 4));
         app.spoken_task("Um.".into());
         assert!(jobs.try_recv().is_err());
         app.spoken_task("What color is a lemon?".into());
@@ -244,7 +322,17 @@ mod tests {
         assert!(app.input.is_empty());
         app.spoken_task("What color is a lemon?".into());
         assert!(jobs.try_recv().is_err());
+        let direct = job.direct.as_ref().unwrap();
+        direct.out.send(Ok("Yellow.".into())).unwrap();
+        direct.out.send(Err(Ok("Yellow.".into()))).unwrap();
+        app.poll_talk(&ctx);
+        let f = app.free.as_ref().unwrap();
+        assert!(!f.busy && f.talk.as_ref().unwrap().history[1].text == "Yellow.");
+        app.spoken_task("Please repeat.".into());
+        let followup = jobs.try_recv().unwrap();
+        assert_eq!(followup.direct.as_ref().unwrap().msgs[1].text, "Yellow.");
         app.spoken_task("Stop.".into());
+        assert!(followup.stop.load(Ordering::Acquire));
         assert!(job.stop.load(Ordering::Acquire));
         app.spoken_task("Open Brave.".into());
         let next = jobs.try_recv().unwrap();
@@ -254,7 +342,12 @@ mod tests {
         assert!(next.stop.load(Ordering::Acquire));
         assert_eq!(app.input, "preserve draft");
         assert!(app.free.is_none() && app.mic.is_none() && app.data.chats.is_empty());
+        assert_eq!(app.data.brain, 0);
         app.data.voice_chat_file = Some("removed.gguf".into());
+        app.clouds = [true, true];
+        app.begin_freebird(&ctx);
+        assert!(app.free.is_none() && app.mic.is_none() && jobs.try_recv().is_err());
+        assert_eq!(app.input, "preserve draft");
         assert!(app.voice_model().is_none());
     }
 }
