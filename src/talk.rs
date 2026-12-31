@@ -40,8 +40,63 @@ impl App {
             return (0..self.model_count())
                 .find(|&i| self.model_ready(i) && self.spec(i).file == *file);
         }
-        let i = self.data.brain.checked_sub(LOCAL)?;
-        (i < self.model_count() && self.model_ready(i)).then_some(i)
+        if let Some(i) = self.data.brain.checked_sub(LOCAL)
+            && i < self.model_count()
+            && self.model_ready(i)
+        {
+            return Some(i);
+        }
+        // Legacy profiles may have only a desktop provider. Never substitute for
+        // a specifically selected, missing voice model or auto-select custom files.
+        MODELS
+            .iter()
+            .enumerate()
+            .filter(|(i, m)| self.model_ready(*i) && !m.acts && m.budget[0] == 0)
+            .min_by_key(|(_, m)| m.bytes)
+            .map(|(i, _)| i)
+    }
+
+    pub(super) fn pin_voice_model(&mut self) {
+        if self.data.free_voice
+            && self.data.voice_chat_file.is_none()
+            && let Some(i) = self.voice_model()
+        {
+            self.data.voice_chat_file = Some(self.spec(i).file);
+            self.store();
+        }
+    }
+
+    pub(super) fn chat_blocker(&self) -> Option<&'static str> {
+        if self.voice_model().is_none() {
+            Some(
+                "Mic off. Choose an installed local answer model. Install one in Models if needed.",
+            )
+        } else if !self.root.join("runtime/whisper/whisper-cli.exe").is_file() {
+            Some("Mic off. The local Whisper runtime is missing. Repair the app installation.")
+        } else if !self.catalog.recognition_ready() {
+            Some("Mic off. Set up calls from regular chat to install speech recognition.")
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn start_chat_microphone(&mut self, ctx: &Context) {
+        if !self.data.free_voice
+            || self.private.is_some()
+            || self.mic.is_some()
+            || !self
+                .free
+                .as_ref()
+                .is_some_and(|f| f.talk.is_some() && !f.busy)
+        {
+            return;
+        }
+        if let Some(reason) = self.chat_blocker() {
+            self.notice = reason.into();
+            return;
+        }
+        self.notice.clear();
+        self.mic = Some(self.speech(ctx, Mode::Conversation));
     }
     pub(super) fn hands_free_setting(&mut self, ui: &mut Ui, c: Palette) {
         let current = self.voice_model();
@@ -68,14 +123,12 @@ impl App {
                     }
                 });
         });
-        let available = self.voice_model().is_some()
-            && self.catalog.speech_ready()
-            && Voice::installed(&self.root);
-        ui.add_enabled_ui(available || self.data.free_voice, |ui| {
+        let blocker = self.chat_blocker();
+        ui.add_enabled_ui(blocker.is_none() || self.data.free_voice, |ui| {
             if preference(
                 ui,
                 &mut self.data.free_voice,
-                "Hands-free local chat when I open Freebird",
+                "Start listening every time I open Freebird (local chat)",
                 c,
             ) {
                 if self.data.free_voice
@@ -84,15 +137,18 @@ impl App {
                     self.data.voice_chat_file = Some(self.spec(i).file);
                 }
                 self.store();
+                if self
+                    .vault
+                    .as_ref()
+                    .is_none_or(|v| v.set_voice_startup(self.data.free_voice).is_err())
+                {
+                    self.unsaved = true;
+                }
             }
         });
-        ui.label(text(if available {
-            "Open Freebird to start listening after opting in. Whisper transcribes locally. Nearby speech can trigger replies. Tap the mic to stop. No screen sharing or desktop actions."
-        } else if !self.catalog.speech_ready() || !Voice::installed(&self.root) {
-            "Set up calls from a regular chat to install local speech files first."
-        } else {
-            "Choose a local model above to enable hands-free chat. Desktop mode keeps its own model."
-        }, 13., c.dim));
+        ui.label(text(blocker.unwrap_or(
+            "Whisper sends completed phrases to local chat automatically. Nearby voices can trigger replies. Mute lasts until you reopen Freebird. No screen sharing or desktop actions."
+        ), 13., c.dim));
     }
     pub(super) fn send_talk(&mut self, question: &str) {
         let Some(index) = self.voice_model() else {
@@ -220,7 +276,9 @@ mod tests {
         let ctx = Context::default();
         let (tx, jobs) = mpsc::channel();
         let mut app = App::with_channels(
-            std::env::temp_dir().join("voice-isolation-fixture"), tx, mpsc::channel().1,
+            std::env::temp_dir().join("voice-isolation-fixture"),
+            tx,
+            mpsc::channel().1,
         );
         app.data.free_voice = true;
         app.catalog.ready[4] = true;
@@ -233,7 +291,10 @@ mod tests {
         assert!(app.free.is_none() && app.mic.is_none() && jobs.try_recv().is_err());
         assert!(!app.data.auto && app.data.free_voice);
         let phrase = "Please open Brayve.";
-        assert_eq!(voice::correct(phrase, &app.data.vocabulary, false), "Please open Brave.");
+        assert_eq!(
+            voice::correct(phrase, &app.data.vocabulary, false),
+            "Please open Brave."
+        );
         assert!(voice::app_proposal(phrase, false).is_none());
         app.switch(&ctx, false, None);
         app.data.vocabulary.clear();
@@ -316,6 +377,28 @@ mod tests {
         assert_eq!(app.freebird_target(), None);
     }
 
+    #[test]
+    fn voice_readiness_is_local_and_does_not_need_playback() {
+        let dir = std::env::temp_dir().join(format!("voice-readiness-{}", std::process::id()));
+        let mut app = App::with_channels(dir.clone(), mpsc::channel().0, mpsc::channel().1);
+        app.root = dir.clone();
+        app.catalog.folder = dir.join("models");
+        assert!(!app.data.free_voice && app.mic.is_none());
+        assert!(app.chat_blocker().unwrap().contains("model"));
+        app.catalog.ready[4] = true;
+        assert!(app.chat_blocker().unwrap().contains("Whisper"));
+        std::fs::create_dir_all(dir.join("runtime/whisper")).unwrap();
+        std::fs::write(dir.join("runtime/whisper/whisper-cli.exe"), []).unwrap();
+        assert!(app.chat_blocker().unwrap().contains("recognition"));
+        app.data.free_voice = true;
+        app.pin_voice_model();
+        assert_eq!(app.voice_model(), Some(4));
+        app.data.voice_chat_file = Some("missing.gguf".into());
+        assert!(app.chat_blocker().unwrap().contains("model"));
+        assert!(app.mic.is_none() && app.free.is_none());
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn speech_is_ephemeral_tool_free_and_cancellable() {
         let ctx = Context::default();

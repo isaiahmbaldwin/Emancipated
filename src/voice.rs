@@ -110,6 +110,7 @@ enum Cmd {
 }
 #[derive(Default)]
 struct Shared {
+    closing: AtomicBool,
     partial: std::sync::Mutex<String>,
     state: AtomicU8,
     // Loudness of the microphone or the spoken reply, 0 to 1000.
@@ -120,6 +121,17 @@ pub struct Voice {
     tx: mpsc::Sender<Cmd>,
     pub events: mpsc::Receiver<Event>,
     shared: Arc<Shared>,
+    conversation: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for Voice {
+    fn drop(&mut self) {
+        // Do not hand a new conversation the device while the old one is opening
+        // or still collecting packets. Decoding work does not own the device.
+        if let Some(worker) = self.conversation.take() {
+            self.shared.closing.store(true, Ordering::Release);
+            let _ = worker.join();
+        }
+    }
 }
 impl Voice {
     pub fn partial(&self) -> String {
@@ -144,7 +156,7 @@ impl Voice {
         let runtime = root.join("runtime/voice");
         let whisper = models.join(crate::catalog::SPEECH_FILE);
         let kokoro = models.join(crate::catalog::VOICE_DIR);
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let repaint = wake.clone();
             let send = move |e| {
                 let _ = out.send(e);
@@ -169,7 +181,12 @@ impl Voice {
                 send(Event::Error(e));
             }
         });
-        Self { tx, events, shared }
+        Self {
+            tx,
+            events,
+            shared,
+            conversation: (mode == Mode::Conversation).then_some(worker),
+        }
     }
     pub fn say(&self, text: &str, voice: usize) {
         // One sentence at a time, so the first is heard while the next is made.
@@ -228,7 +245,10 @@ fn session(
     send: impl Fn(Event) + Send + Clone + 'static,
     repaint: impl Fn(),
 ) -> Result<(), String> {
-    let mut player = Player::open()?;
+    let mut player = Player::open(mode != Mode::Conversation)?;
+    if shared.closing.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let mut mic = if mode == Mode::SpeakOnly {
         None
     } else {
@@ -258,6 +278,9 @@ fn session(
     let mut echo = 0; // frames for which speakers may still be sounding
     let mut heard = 0.;
     loop {
+        if shared.closing.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let mut hush = false;
         loop {
             match cmds.try_recv() {
@@ -1063,9 +1086,11 @@ struct Player {
     paused: bool,
 }
 impl Player {
-    fn open() -> Result<Self, String> {
+    fn open(playback: bool) -> Result<Self, String> {
         let mut handle = std::ptr::null_mut();
-        if unsafe { waveOutOpen(&mut handle, WAVE_MAPPER, &format(SPOKEN_RATE), 0, 0, 0) } != 0 {
+        if playback
+            && unsafe { waveOutOpen(&mut handle, WAVE_MAPPER, &format(SPOKEN_RATE), 0, 0, 0) } != 0
+        {
             return Err("No speakers or headphones available.".into());
         }
         Ok(Self {
@@ -1077,6 +1102,9 @@ impl Player {
         })
     }
     fn play(&mut self, pcm: &[i16]) -> Result<(), String> {
+        if self.handle.is_null() {
+            return Err("Voice chat does not use audio playback.".into());
+        }
         self.starts.push_back(self.queue.len());
         for part in pcm.chunks(SPOKEN_RATE as usize / 25) {
             let mut data: Box<[i16]> = part.into();
@@ -1112,7 +1140,7 @@ impl Player {
         }
     }
     fn pause(&mut self, on: bool) {
-        if self.paused != on {
+        if !self.handle.is_null() && self.paused != on {
             self.paused = on;
             unsafe {
                 match on {
@@ -1123,6 +1151,9 @@ impl Player {
         }
     }
     fn stop(&mut self) {
+        if self.handle.is_null() {
+            return;
+        }
         unsafe { waveOutReset(self.handle) };
         self.reap();
         self.pause(false);
@@ -1143,7 +1174,9 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.stop();
-        unsafe { waveOutClose(self.handle) };
+        if !self.handle.is_null() {
+            unsafe { waveOutClose(self.handle) };
+        }
     }
 }
 
@@ -1323,7 +1356,9 @@ fn decode_speech(
         .arg(model)
         .arg("-ac")
         .arg(context.to_string())
-        .args(["-ng", "-t", threads, "-nt", "-np", "-sns", "-otxt", "-of", "-"]);
+        .args([
+            "-ng", "-t", threads, "-nt", "-np", "-sns", "-otxt", "-of", "-",
+        ]);
     if !baseline {
         command.args(["-nf", "-bs", "2", "-bo", "2"]);
     }

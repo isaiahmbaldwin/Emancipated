@@ -136,6 +136,36 @@ fn protect(input: &[u8], encrypt: bool) -> io::Result<Zeroizing<Vec<u8>>> {
     }
 }
 impl Vault {
+    pub fn in_use(folder: &Path) -> bool {
+        File::options()
+            .read(true)
+            .write(true)
+            .open(folder.join("instance.lock"))
+            .is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    }
+
+    // Only a startup preference. Never open an audio device during profile load.
+    // Keep the preference user-bound, separate from a running session's mute state.
+    pub fn set_voice_startup(&self, enabled: bool) -> io::Result<()> {
+        let choice = if enabled {
+            "local-chat:on"
+        } else {
+            "local-chat:off"
+        };
+        let tmp = self.dir.join("freebird-startup.tmp");
+        fs::write(&tmp, protect(choice.as_bytes(), true)?)?;
+        fs::rename(tmp, self.dir.join("freebird-startup.pref"))
+    }
+
+    fn voice_startup(&self, legacy: bool) -> bool {
+        let path = self.dir.join("freebird-startup.pref");
+        match fs::read(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => legacy,
+            Ok(bytes) => protect(&bytes, false).is_ok_and(|v| v.as_slice() == b"local-chat:on"),
+            _ => false,
+        }
+    }
+
     pub fn open(folder: &Path) -> io::Result<(Self, Library)> {
         fs::create_dir_all(folder)?;
         let guard = File::options()
@@ -152,8 +182,13 @@ impl Vault {
         let path = folder.join("library.vault");
         let library = if path.try_exists()? {
             let bytes = protect(&fs::read(path)?, false)?;
-            serde_json::from_slice(&bytes)?
+            let mut data: Library = serde_json::from_slice(&bytes)?;
+            data.free_voice = this.voice_startup(data.free_voice);
+            data
         } else {
+            if folder.join("freebird-startup.pref").exists() {
+                this.set_voice_startup(false)?;
+            }
             Library {
                 model: 1,
                 ..Default::default()
@@ -175,6 +210,28 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_preference_is_profile_scoped_and_fails_closed() {
+        let path = std::env::temp_dir().join(format!("emancipated-optin-{}", std::process::id()));
+        let (v, mut data) = Vault::open(&path).unwrap();
+        assert!(!data.free_voice && Vault::in_use(&path));
+        v.save(&data).unwrap();
+        v.set_voice_startup(true).unwrap();
+        drop(v);
+        assert!(!Vault::in_use(&path));
+        let (v, loaded) = Vault::open(&path).unwrap();
+        assert!(loaded.free_voice);
+        data.free_voice = true;
+        v.save(&data).unwrap();
+        v.set_voice_startup(false).unwrap();
+        drop(v);
+        let (v, loaded) = Vault::open(&path).unwrap();
+        assert!(!loaded.free_voice);
+        fs::write(path.join("freebird-startup.pref"), b"local-chat:on").unwrap();
+        drop(v);
+        assert!(!Vault::open(&path).unwrap().1.free_voice);
+        fs::remove_dir_all(path).unwrap();
+    }
     #[test]
     fn encrypted_atomic_roundtrip() {
         let path = std::env::temp_dir().join(format!("emancipated-test-{}", std::process::id()));

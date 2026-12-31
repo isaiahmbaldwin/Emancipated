@@ -113,7 +113,8 @@ struct App {
     notebook_editor: agent_notes::Editor,
     settings_tab: usize,
     reader: reader::Reader,
-    voice_start: bool,
+    desktop_mic_once: bool,
+    waiting_profile: Option<PathBuf>,
     dict_edit: String,
     example_edit: String,
     studio: Option<studio::Studio>,
@@ -207,13 +208,19 @@ impl App {
         setup(ctx);
         let folder = root.join("models");
         let (tx, rx) = engine::worker(root.clone(), ctx.clone());
-        let mut app = Self::with_channels(dir, tx, rx);
+        let mut app = Self::with_channels(dir.clone(), tx, rx);
+        if app.vault.is_none() && Vault::in_use(&dir) {
+            app.root = root;
+            app.waiting_profile = Some(dir);
+            return app;
+        }
         app.routed = true;
         app.root = root;
         apply_theme(ctx, app.data.light, app.pal().accent);
         app.catalog.folder = folder;
         app.catalog.refresh();
 
+        app.pin_voice_model();
         if !std::mem::replace(&mut app.data.welcomed, true) {
             // On the very first start there is nothing to talk to yet.
             if app.data.chats.is_empty() {
@@ -257,7 +264,8 @@ impl App {
             notebook_editor: Default::default(),
             settings_tab: 0,
             reader: Default::default(),
-            voice_start: false,
+            desktop_mic_once: false,
+            waiting_profile: None,
             dict_edit: data.vocabulary.clone(),
             example_edit: data.examples.clone(),
             preparing: None,
@@ -866,15 +874,15 @@ impl App {
     fn toggle_mic(&mut self, ctx: &Context) {
         if let Some(m) = &self.mic {
             m.finish();
+        } else if self.free.as_ref().is_some_and(|f| f.talk.is_some()) {
+            self.start_chat_microphone(ctx);
         } else if !Voice::installed(&self.root) {
             self.notice = "Voice files are missing. Reinstall the app.".into();
         } else if self.catalog.speech_ready() {
             self.notice.clear();
             self.mic = Some(self.speech(
                 ctx,
-                if self.free.as_ref().is_some_and(|f| f.talk.is_some()) {
-                    Mode::Conversation
-                } else if self.free.is_some() {
+                if self.free.is_some() {
                     Mode::Freebird
                 } else {
                     Mode::Dictate
@@ -1274,12 +1282,8 @@ impl App {
             self.notice = "Freebird is off in Incognito. Leave it first.".into();
             return;
         }
-        self.voice_start = false;
-        if self.data.free_voice
-            && self.voice_model().is_some()
-            && Voice::installed(&self.root)
-            && self.catalog.speech_ready()
-        {
+        self.desktop_mic_once = false;
+        if self.data.free_voice && self.chat_blocker().is_none() {
             self.begin_freebird(ctx);
             return;
         }
@@ -1376,7 +1380,10 @@ impl App {
             original_big: None,
             original_small: bird::small(self.owner),
         });
-        if std::mem::take(&mut self.voice_start) || chat {
+        let desktop_mic = std::mem::take(&mut self.desktop_mic_once);
+        if chat {
+            self.start_chat_microphone(ctx);
+        } else if desktop_mic {
             self.toggle_mic(ctx);
         }
         self.focus = !chat;
@@ -1632,7 +1639,7 @@ impl App {
             if brain.clicked() {
                 self.find_clouds();
                 self.inner = false;
-                self.voice_start = false;
+                self.desktop_mic_once = false;
                 self.dialog = Some(Dialog::Freebird);
             }
             return;
@@ -1892,8 +1899,8 @@ impl App {
         ui.label(text(format!("Desktop mode · {selected}"), 15., c.accent));
         preference(
             ui,
-            &mut self.voice_start,
-            "Start desktop mode with microphone on for this session",
+            &mut self.desktop_mic_once,
+            "Desktop microphone this time only (not hands-free chat)",
             c,
         );
         ui.label(text("Freebird can see your screen, use apps, edit files and run commands. Stop cancels the task and microphone.", 14., c.dim));
@@ -1903,7 +1910,6 @@ impl App {
             let detail = if ready { b.detail } else { missing(b.claude) };
             if option(ui, self.data.brain == i, b.name, detail, c) && ready {
                 self.data.brain = i;
-                self.data.free_voice = false;
                 self.save();
             }
         }
@@ -3626,6 +3632,9 @@ impl App {
             welcomed: true,
             ..Default::default()
         };
+        if let Some(vault) = &self.vault {
+            let _ = vault.set_voice_startup(false);
+        }
         self.store();
         // The model may still have the last conversation in its memory.
         let _ = self.tx.send(Job {
@@ -4038,7 +4047,7 @@ self.connections(ui,c);}
             ui.add_space(6.);
             ui.horizontal(|ui|{
                 if d==Dialog::Settings{ui.add_space((ui.available_width()-84.).max(0.));}
-                let can_start=d!=Dialog::Freebird || (self.freebird_target().is_some() && (!self.data.free_voice || (self.catalog.speech_ready() && Voice::installed(&self.root))));
+                let can_start=d!=Dialog::Freebird || (self.freebird_target().is_some() && (!self.data.free_voice || self.chat_blocker().is_none()));
                 let action=if d==Dialog::Freebird && self.data.free_voice {"Start local voice chat"}else{action};
                 let action_hit=ui.add_enabled(can_start, Button::new(text(action,13.,c.page).font(ui_font(13.))).corner_radius(18).fill(if matches!(d,Dialog::Delete|Dialog::Remove(_)|Dialog::DropProject(_)|Dialog::Erase){c.down}else{c.ink}).min_size(vec2(80.,38.)));
                 if action_hit.clicked(){
@@ -4688,8 +4697,27 @@ fn step(
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        if let Some(dir) = &self.waiting_profile {
+            // Never replace a live draft or downgrade to a different, temporary profile.
+            if !Vault::in_use(dir) {
+                *self = Self::new(ctx, self.root.clone(), dir.clone());
+                ctx.request_repaint();
+            } else {
+                CentralPanel::default().show(ctx, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(ui.available_height() * 0.38);
+                        ui.heading("Emancipated is open in another window");
+                        ui.label("Finish your work and close the other window to load your profile here.");
+                        ui.label("Your microphone is off.");
+                    });
+                });
+                ctx.request_repaint_after(std::time::Duration::from_millis(750));
+            }
+            return;
+        }
         if ctx.input(|i| i.viewport().close_requested()) {
             self.stop_voice();
+            return;
         }
         if self.data.follow_system {
             if let Some(theme) = ctx.input(|i| i.raw.system_theme)

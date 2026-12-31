@@ -339,8 +339,11 @@ impl Catalog {
             None,
         );
     }
+    pub fn recognition_ready(&self) -> bool {
+        self.has(SPEECH_FILE, SPEECH_BYTES)
+    }
     pub fn speech_ready(&self) -> bool {
-        self.has(SPEECH_FILE, SPEECH_BYTES) && self.has("kokoro/model.onnx", 0)
+        self.recognition_ready() && self.has("kokoro/model.onnx", 0)
     }
     // Installs what calls still need, one part at a time; `poll` starts the next.
     pub fn start_speech(&mut self) {
