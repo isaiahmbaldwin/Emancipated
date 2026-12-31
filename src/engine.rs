@@ -313,6 +313,9 @@ pub fn worker(
                         file => _ = e.load(file),
                     }
                 }
+                if route.is_some() {
+                    send(Event::Status("unloaded".into()));
+                }
                 continue;
             }
             let keep = job.keep;

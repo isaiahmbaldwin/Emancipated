@@ -84,6 +84,9 @@ extern "C" fn summon() {
 }
 mod streams;
 struct App {
+    studio: Option<std::process::Child>,
+    preparing: Option<mpsc::Receiver<Reply>>,
+
     routed: bool,
     streams: std::collections::HashMap<u64, streams::Stream>,
     next_id: u64,
@@ -218,6 +221,8 @@ impl App {
             routed: false,
             streams: Default::default(),
             next_id,
+            studio: None,
+            preparing: None,
             catalog: Catalog::default(),
             owner: 0,
             caption_light: None,
@@ -1886,6 +1891,44 @@ impl App {
     fn bar(&mut self, ui: &mut Ui, r: Rect) {
         let c = self.pal();
         let y = r.top();
+        if control(ui, "studio", rect(r.left(), y, 92., 38.), "STUDIO", c)
+            .on_hover_text("Local image and video generation")
+            .clicked()
+        {
+            if self.busy
+                || !self.streams.is_empty()
+                || self.voice.is_some()
+                || self.mic.is_some()
+                || self.learning.is_some()
+                || self.naming.is_some()
+            {
+                self.notice =
+                    "Wait for active chats or speech to finish before opening Studio.".into();
+            } else {
+                let (tx, rx) = mpsc::sync_channel(1);
+                let mut spec = self.spec(0);
+                spec.file.clear();
+                if self
+                    .tx
+                    .send(Job {
+                        route: Some(tx),
+                        turns: vec![],
+                        call: false,
+                        keep: false,
+                        memory: String::new(),
+                        aside: String::new(),
+                        spec,
+                        stop: Default::default(),
+                        tools: None,
+                        direct: None,
+                        cloud: None,
+                    })
+                    .is_ok()
+                {
+                    self.preparing = Some(rx);
+                }
+            }
+        }
         // CHAT | AGENT, saved per chat.
         let agent = self.agent_mode();
         let p = ui.painter().clone();
@@ -3635,6 +3678,58 @@ fn step(
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        if let Some(rx) = &self.preparing {
+            match rx.try_recv() {
+                Ok(Reply::Status(_)) => {
+                    use std::os::windows::process::CommandExt;
+                    let interpreter = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
+                        .join(r"Emancipated\Media\env\Scripts\python.exe");
+                    let script = self.root.join("studio/studio.py");
+                    if script.is_file() {
+                        let exe = if interpreter.is_file() {
+                            interpreter
+                        } else {
+                            PathBuf::from("python.exe")
+                        };
+                        self.studio = std::process::Command::new(exe)
+                            .args(["-I", "-B"])
+                            .arg(script)
+                            .creation_flags(0x08000000)
+                            .spawn()
+                            .ok();
+                    }
+                    if self.studio.is_none() {
+                        self.notice =
+                            "Studio requires Python with Tk and the studio folder.".into();
+                    }
+                    self.preparing = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => (),
+                _ => {
+                    self.preparing = None;
+                    self.notice = "Could not release model.".into();
+                }
+            }
+        }
+        if let Some(child) = &mut self.studio
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            self.studio = None;
+            if !status.success() {
+                self.notice = "Studio failed to start. Check the Python runtime.".into();
+            }
+        }
+        if self.preparing.is_some() || self.studio.is_some() {
+            CentralPanel::default().show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(100.);
+                    ui.heading("Emancipated Studio");
+                    ui.label("Chat inference paused. Close Studio to return.");
+                });
+            });
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            return;
+        }
         self.tick(ctx);
         self.tick_freebird();
         if SUMMONED.swap(false, Ordering::Relaxed) {
