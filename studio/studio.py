@@ -6,14 +6,16 @@ import ctypes
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ['LOCALAPPDATA']) / 'Emancipated' / 'Media'
 CAT = json.loads((HERE / 'weights.json').read_text())
-NAMES = ['SD 1.5', 'AnimateDiff Lightning', 'SD Turbo', 'AnimateDiff Lightning 2-step']
-LICENSE = ['CreativeML Open RAIL-M', 'CreativeML Open RAIL-M', 'Stability AI · research / non-commercial', 'CreativeML Open RAIL-M']
 RUNTIME = ROOT / 'env' / 'Scripts' / 'python.exe'
 os.environ.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1',
                   HF_HUB_DISABLE_IMPLICIT_TOKEN='1', TOKENIZERS_PARALLELISM='false')
 MB = 10**6
 
 MOTION = {1: 4, 3: 2}
+# These run in stable-diffusion.cpp instead of PyTorch.
+IMAGE, VIDEO = 4, 5
+SIZES = {1: (384,256), 3: (384,256), IMAGE: (1024,1024), VIDEO: (832,480)}
+FRAMES, FPS = 81, 24
 
 def deps(index):
     return [0, index] if index in MOTION else [index]
@@ -22,9 +24,23 @@ def folder(i):
     return ROOT / (CAT[i]['revision'] + ('-2step' if i == 3 else ''))
 
 def files(index):
+    # A file is [size, sha256], plus [repo, revision] when another repository holds it.
     for i in deps(index):
-        for name, (size, sha) in CAT[i]['files'].items():
-            yield i, name, size, sha
+        for name, (size, sha, *source) in CAT[i]['files'].items():
+            repo, revision = source or (CAT[i]['repo'], CAT[i]['revision'])
+            path = (ROOT/revision if source else folder(i))/name
+            yield path, f'https://huggingface.co/{repo}/resolve/{revision}/{name}', size, sha
+
+def installed(index):
+    return all(p.is_file() and p.stat().st_size==n for p,_,n,_ in files(index))
+
+def remove(index):
+    # Keep what another installed model shares, except that the base takes its adapters along.
+    keep = {f[0] for j in range(len(CAT)) if j!=index and index not in deps(j) and installed(j) for f in files(j)}
+    for name in CAT[index]['files']:
+        path = next(f[0] for f in files(index) if f[1].endswith('/'+name))
+        if path not in keep:
+            path.unlink(missing_ok=True)
 
 def check(cancel):
     if cancel.is_set():
@@ -57,7 +73,7 @@ class SecureRedirect(urllib.request.HTTPRedirectHandler):
 def prepare(index, download, cancel, status):
     entries = list(files(index))
     total = sum(f[2] for f in entries)
-    need = sum(n for i,p,n,_ in entries if not (folder(i)/p).exists())
+    need = sum(n for p,_,n,_ in entries if not p.exists())
     ROOT.mkdir(parents=True, exist_ok=True)
     if download and shutil.disk_usage(ROOT).free < need + 512*MB:
         raise ValueError('Insufficient disk space')
@@ -66,8 +82,7 @@ def prepare(index, download, cancel, status):
         nonlocal done
         done += n
         status(f'Model files   {done/total:.1%}    {done/MB:.0f} / {total/MB:.0f} MB')
-    for i,name,size,sha in entries:
-        path = folder(i)/name
+    for path,url,size,sha in entries:
         if path.is_file():
             with path.open('rb') as src:
                 transfer(src, None, size, sha, cancel, advance)
@@ -76,7 +91,6 @@ def prepare(index, download, cancel, status):
             raise ValueError('Install model first')
         path.parent.mkdir(parents=True,exist_ok=True)
         tmp = path.with_suffix(path.suffix+'.part')
-        url = 'https://huggingface.co/{repo}/resolve/{revision}/'.format(**CAT[i])+name
         try:
             with urllib.request.build_opener(SecureRedirect).open(url,timeout=30) as src, tmp.open('xb') as out:
                 transfer(src, out, size, sha, cancel, advance)
@@ -100,13 +114,118 @@ def load_reference(raw, size):
     with Image.open(io.BytesIO(raw), formats=['JPEG','PNG']) as im:
         return ImageOps.fit(ImageOps.exif_transpose(im).convert('RGB'),size)
 
+def withheld(frames, status):
+    # The same checker as the older models, on every frame before anything is shown.
+    import torch
+    from diffusers.pipelines.stable_diffusion.safety_checker import StableDiffusionSafetyChecker
+    from transformers import CLIPImageProcessor
+    base = folder(0)
+    device = 'cuda' if torch.cuda.is_available() and free_memory() >= 2500 else 'cpu'
+    checker = StableDiffusionSafetyChecker.from_pretrained(str(base/'safety_checker'),variant='fp16',
+        local_files_only=True,use_safetensors=True,torch_dtype=torch.float32).to(device)
+    pixels = CLIPImageProcessor.from_pretrained(str(base/'feature_extractor'),local_files_only=True)
+    import numpy as np
+    with torch.inference_mode():
+        for i in range(0,len(frames),9):
+            status(f'Checking locally · {i+1} / {len(frames)}')
+            batch = frames[i:i+9]
+            clip = pixels(batch,return_tensors='pt').pixel_values.to(device)
+            _,flags = checker(images=np.zeros((len(batch),1,1,3),dtype=np.float32),clip_input=clip)
+            if len(flags)!=len(batch) or any(flags):
+                return True
+    return False
+
+class Progress(ctypes.Structure):
+    _fields_ = [('stage',ctypes.c_char_p),('detail',ctypes.c_char_p),('unit',ctypes.c_char_p),
+                ('completed',ctypes.c_int64),('total',ctypes.c_int64),('data',ctypes.c_void_p)]
+
+def compact_render(index, prompt, reference, status):
+    # Prompt and pixels stay in this process. The engine reads only the verified weights.
+    from PIL import Image
+    c = ctypes
+    engine = ROOT/'python'/'packages'/'stable-diffusion.cpp'
+    paths = [str(f[0]) for f in files(index)]
+    model,text,vae = paths[:3]
+    os.chdir(engine)  # It finds its GPU backends in the current folder.
+    os.add_dll_directory(str(engine))
+    lib = c.CDLL(str(engine/'stable-diffusion.dll'))
+    def api(name, result, *args):
+        f = getattr(lib,name)
+        f.restype,f.argtypes = result,args
+        return f
+    ptr,key = c.c_void_p,c.c_char_p
+    error = api('sd_get_last_error',key)
+    def ok(code):
+        if code:
+            raise ValueError('Out of memory. Close other GPU apps and retry.' if code==6 else
+                             'Media engine: '+(error() or b'').decode(errors='replace').split(' from ')[0][:110])
+    setters = {bool:api('sd_opt_set_bool',c.c_int,ptr,key,c.c_bool),int:api('sd_opt_set_int',c.c_int,ptr,key,c.c_int64),
+               float:api('sd_opt_set_float',c.c_int,ptr,key,c.c_double),str:api('sd_opt_set_string',c.c_int,ptr,key,key)}
+    def options(kind, values):
+        opt = api(f'sd_{kind}_opt_create',ptr)()
+        for name,value in values.items():
+            ok(setters[type(value)](opt,name.encode(),value.encode() if type(value) is str else value))
+        return opt
+    log = c.CFUNCTYPE(None,c.c_int,key,ptr)(lambda *_:None)
+    api('sd_set_log_callback',None,ptr,ptr,c.c_bool)(log,None,False)
+    # Leave memory for the desktop, as the other models do.
+    budget = max(3.,min(free_memory()/1024-1.,6.))
+    ctx = ptr()
+    ok(api('sd_ctx_create',c.c_int,ptr,ptr)(options('ctx',{'diffusion_model_path':model,
+        'llm_path' if index==IMAGE else 't5xxl_path':text,'vae_path':vae,'max_vram':f'{budget:.1f}',
+        'params_backend':'cpu','run_once':True,'diffusion_flash_attn':True}),c.byref(ctx)))
+    def progress(event, _):
+        e = event.contents
+        if e.stage==b'sampling':
+            status(f'Generating · step {e.completed} / {e.total}')
+        elif e.stage:
+            status(e.stage.decode(errors='replace').replace('_',' ').capitalize()+'…')
+    report = c.CFUNCTYPE(None,c.POINTER(Progress),ptr)(progress)
+    ok(api('sd_ctx_set_progress_callback',c.c_int,ptr,ptr,ptr,ptr)(ctx,report,None,None))
+    w,h = SIZES[index]
+    args = {'prompt':prompt,'width':w,'height':h,'sample.guidance.txt_cfg':1.,'vae_tiling.enabled':True}
+    if index==IMAGE:
+        args['sample.steps'] = 8
+        if reference:
+            args['strength'] = .85
+    else:
+        args.update({'sample.steps':3,'sample.method':'lcm','video_frames':FRAMES,'fps':FPS})
+    opt = options('img_gen' if index==IMAGE else 'vid_gen',args)
+    if index==VIDEO:
+        # The schedule this three-step model was trained on.
+        ok(api('sd_opt_set_floats',c.c_int,ptr,key,ptr,c.c_size_t)(opt,b'sample.sigmas',(c.c_float*4)(1,.757,.522,0),4))
+    if reference:
+        raw = reference.tobytes()
+        tensor = api('sd_tensor_create',ptr,c.c_int32,c.c_size_t,ptr,key,c.c_size_t)(1,3,(c.c_int64*3)(3,w,h),raw,len(raw))
+        ok(api('sd_opt_set_tensor',c.c_int,ptr,key,ptr)(opt,b'init_image',tensor))
+    result = ptr()
+    ok(api('sd_generate_image' if index==IMAGE else 'sd_generate_video',c.c_int,ptr,ptr,ptr)(ctx,opt,c.byref(result)))
+    count = api('sd_result_get_image_count',c.c_size_t,ptr)(result)
+    image,data = api('sd_result_get_image',ptr,ptr,c.c_size_t),api('sd_tensor_data',ptr,ptr)
+    bytes_ = api('sd_tensor_byte_size',c.c_size_t,ptr)
+    frames = []
+    for i in range(count):
+        tensor = image(result,i)
+        if bytes_(tensor)!=w*h*3:
+            raise ValueError('Unexpected preview size')
+        frames.append(Image.frombytes('RGB',(w,h),c.string_at(data(tensor),w*h*3)))
+    api('sd_result_free',None,ptr)(result)
+    api('sd_ctx_free',None,ptr)(ctx)
+    return frames
+
 def render(index, prompt, reference, cancel, status):
-    if free_memory() < (5200 if index in MOTION else 4200):
+    if free_memory() < (5200 if index in MOTION or index==VIDEO else 4200):
         raise ValueError('Too little free VRAM. Wait for other GPU work to finish.')
     prepare(index,False,cancel,status)
+    if index in (IMAGE,VIDEO):
+        status('Loading local components…')
+        frames = compact_render(index,prompt,reference,status)
+        if withheld(frames,status):
+            raise ValueError(('Image' if index==IMAGE else 'Clip')+' withheld by safety check')
+        return frames
     free = free_memory()
     compact = index in MOTION and free < 6000
-    if free < (5200 if index in MOTION else 4200):
+    if free < (5200 if index in MOTION or index==VIDEO else 4200):
         raise ValueError("GPU memory changed. Try again later.")
     status('Loading local components…')
     import torch
@@ -194,14 +313,22 @@ def send(kind, **values):
 
 
 def send_media(frames):
-    if len(frames) not in (1,8):
+    if len(frames) not in (1,8,FRAMES):
         raise ValueError("Unexpected frame count")
     w,h = frames[0].size
-    if (w,h) not in ((512,512),(384,256)) or any(f.size!=(w,h) for f in frames):
+    if (w,h) not in ((512,512),*SIZES.values()) or any(f.size!=(w,h) for f in frames):
         raise ValueError("Unexpected preview size")
     output = io.BytesIO()
     if len(frames)==1:
         frames[0].save(output,format="PNG")
+    elif len(frames)==FRAMES:
+        import av
+        with av.open(output,"w",format="mp4") as movie:
+            stream = movie.add_stream("libx264",rate=FPS,options={"crf":"18"})
+            stream.width,stream.height,stream.pix_fmt = w,h,"yuv420p"
+            for frame in frames:
+                movie.mux(stream.encode(av.VideoFrame.from_image(frame)))
+            movie.mux(stream.encode())
     else:
         frames[0].save(output,format="GIF",save_all=True,append_images=frames[1:],duration=125,loop=0)
     blob = output.getvalue()
@@ -237,7 +364,7 @@ def install_dependencies():
         for number,row in enumerate(packages,1):
             name=row["name"]
             url=row["url"]
-            if urlsplit(url).hostname not in ("files.pythonhosted.org","download-r2.pytorch.org") or not url.startswith("https://") or not url.endswith(".whl"):
+            if urlsplit(url).hostname not in ("files.pythonhosted.org","download-r2.pytorch.org","github.com") or not url.startswith("https://") or not url.endswith((".whl",".zip")):
                 raise ValueError("Unsupported runtime source")
             size=row["size"]
             marker=target/("verified-"+row["sha256"])
@@ -262,6 +389,11 @@ def install_dependencies():
                     parts=entry.filename.split("/")
                     if parts[0].endswith(".data") and parts[1] in ("purelib","platlib"):
                         parts=parts[2:]
+                    if url.endswith(".zip"):
+                        # The media engine is a plain archive. Only its libraries and licenses are used.
+                        if not entry.filename.endswith((".dll",".txt")):
+                            continue
+                        parts=[name,*parts]
                     path=dest.joinpath(*parts)
                     if not path.resolve().is_relative_to(dest.resolve()):
                         raise ValueError("Invalid wheel member")
@@ -273,7 +405,7 @@ def install_dependencies():
         import importlib
         importlib.invalidate_caches()
         from diffusers import AnimateDiffPipeline, AnimateDiffVideoToVideoPipeline, AutoPipelineForImage2Image
-        import PIL, torch, accelerate, safetensors, transformers
+        import PIL, av, torch, accelerate, safetensors, transformers
         (target/"ready").write_text(hashlib.sha256(lock).hexdigest())
         send("done",text="Media runtime ready")
     finally:
@@ -298,9 +430,9 @@ def worker():
             os._exit(1)
     threading.Thread(target=watch,daemon=True).start()
     mutex("Local\\Emancipated.Worker."+hashlib.sha256(str(ROOT).lower().encode()).hexdigest())
-    for index,c in enumerate(CAT):
-        for name in c["files"]:
-            (folder(index)/(name+".part")).unlink(missing_ok=True)
+    for index in range(len(CAT)):
+        for path,*_ in files(index):
+            path.with_suffix(path.suffix+".part").unlink(missing_ok=True)
     cancel=threading.Event()
     status=lambda text:send("progress",text=text)
     if op=="dependencies":
@@ -310,18 +442,15 @@ def worker():
             free=free_memory()
         except Exception:
             free=None
-        ready=[all((folder(k)/p).is_file() and (folder(k)/p).stat().st_size==n
-                   for k,p,n,_ in files(j)) for j in range(len(CAT))]
-        send("info",ready=ready,free=free)
+        send("info",ready=[installed(j) for j in range(len(CAT))],free=free)
     elif op=="install":
         prepare(i,True,cancel,status)
         send("done",text="Installed and verified")
     elif op=="remove":
-        for name in CAT[i]["files"]:
-            (folder(i)/name).unlink(missing_ok=True)
+        remove(i)
         send("done",text="Model removed")
     elif op in ("reference","generate"):
-        ref=load_reference(raw,(384,256) if i in MOTION else (512,512)) if raw else None
+        ref=load_reference(raw,SIZES.get(i,(512,512))) if raw else None
         if op=="reference":
             if ref is None:
                 raise ValueError("Select an image")

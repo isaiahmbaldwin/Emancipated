@@ -1299,7 +1299,10 @@ impl App {
         let i = self.data.brain;
         match i.checked_sub(LOCAL) {
             Some(m) => (m < self.model_count() && self.model_ready(m)).then_some(i),
-            None => CLOUD.get(i).filter(|_| self.model_ready(PLAN + i)).map(|_| i),
+            None => CLOUD
+                .get(i)
+                .filter(|_| self.model_ready(PLAN + i))
+                .map(|_| i),
         }
     }
     fn begin_freebird(&mut self, ctx: &Context) {
@@ -2070,7 +2073,11 @@ impl App {
             if i == 1 && self.data.hide_studio {
                 continue;
             }
-            let slot = if i == 2 && self.data.hide_studio { 1 } else { i };
+            let slot = if i == 2 && self.data.hide_studio {
+                1
+            } else {
+                i
+            };
             let row = rect(x + 9., y + 63. + slot as f32 * 40., w - 18., 36.);
             let hit = mouse(ui, ("nav", i), row);
             let disabled = i == 2 && (private || self.studio.is_some())
@@ -2162,10 +2169,16 @@ impl App {
         let settings = rect(x + 10., r.bottom() - 52., w - 20., 40.);
         let hit = mouse(ui, "settings", settings);
         hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Settings"));
-        let ink = if hit.hovered() || hit.has_focus() || hit.is_pointer_button_down_on()
+        let ink = if hit.hovered()
+            || hit.has_focus()
+            || hit.is_pointer_button_down_on()
             || self.dialog == Some(Dialog::Settings)
         {
-            let tint = if hit.is_pointer_button_down_on() { 0.18 } else { 0.08 };
+            let tint = if hit.is_pointer_button_down_on() {
+                0.18
+            } else {
+                0.08
+            };
             p.rect_filled(settings, 13, c.soft.lerp_to_gamma(c.accent, tint));
             if hit.has_focus() {
                 p.rect_stroke(
@@ -2423,7 +2436,11 @@ impl App {
             if i == 1 && self.data.hide_studio {
                 continue;
             }
-            let slot = if i == 2 && self.data.hide_studio { 1 } else { i };
+            let slot = if i == 2 && self.data.hide_studio {
+                1
+            } else {
+                i
+            };
             let center = pos2(
                 mark.x,
                 if i == 3 {
@@ -2669,7 +2686,15 @@ impl App {
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         p.rect_filled(r.expand(4.), 28, c.soft.gamma_multiply(0.18));
         p.rect_filled(r, 24, c.ink.gamma_multiply(0.045));
-        p.rect_filled(r, 24, if self.data.light { c.card } else { c.soft.gamma_multiply(0.96) });
+        p.rect_filled(
+            r,
+            24,
+            if self.data.light {
+                c.card
+            } else {
+                c.soft.gamma_multiply(0.96)
+            },
+        );
         if focused {
             p.rect_stroke(
                 r.expand(2.),
@@ -2788,7 +2813,12 @@ impl App {
             self.effort = (((pos.x - line.left() - 6.) / 49.5).round() as usize).min(2);
         }
         if resp.has_focus() {
-            p.rect_stroke(line.expand(2.), 14, Stroke::new(1.0_f32, accent), StrokeKind::Outside);
+            p.rect_stroke(
+                line.expand(2.),
+                14,
+                Stroke::new(1.0_f32, accent),
+                StrokeKind::Outside,
+            );
             ctx.input_mut(|i| {
                 if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
                     self.effort = self.effort.saturating_sub(1);
@@ -2812,8 +2842,11 @@ impl App {
         );
         for i in 0..3 {
             let point = pos2(x + i as f32 * 49.5, y);
-            p.circle_filled(point, if i == self.effort { 6. } else { 2.5 },
-                if i <= self.effort { accent } else { c.dim });
+            p.circle_filled(
+                point,
+                if i == self.effort { 6. } else { 2.5 },
+                if i <= self.effort { accent } else { c.dim },
+            );
             if i == self.effort {
                 p.circle_stroke(point, 7., Stroke::new(1.5_f32, c.card));
             }
@@ -3842,7 +3875,8 @@ impl App {
         );
         pane.shrink_clip_rect(bounds);
         let split = bounds.left() + 157.;
-        pane.painter().vline(split, bounds.y_range(), Stroke::new(1.0_f32, c.grid));
+        pane.painter()
+            .vline(split, bounds.y_range(), Stroke::new(1.0_f32, c.grid));
         let ui = &mut pane;
         ui.horizontal_top(|ui|{
             ui.allocate_ui_with_layout(vec2(145.,height),Layout::top_down(Align::Min),|ui|{
@@ -4858,7 +4892,9 @@ impl eframe::App for App {
             ctx.output_mut(|o| o.commands.clear());
         }
         // Freebird must not see its own bar while it works.
-        let exclude = exclude || self.studio.is_some() || self.free.as_ref().is_some_and(|f| f.busy && !f.asking);
+        let exclude = exclude
+            || self.studio.is_some()
+            || self.free.as_ref().is_some_and(|f| f.busy && !f.asking);
         if exclude != self.capture_excluded
             && let Ok(window) = frame.window_handle()
             && let RawWindowHandle::Win32(handle) = window.as_raw()
@@ -4975,7 +5011,11 @@ mod privacy {
     #[test]
     fn hidden_studio_keeps_draft_and_cannot_start() {
         let (tx, jobs) = mpsc::channel();
-        let mut app = App::with_channels(std::env::temp_dir().join("studio-hidden-fixture"), tx, mpsc::channel().1);
+        let mut app = App::with_channels(
+            std::env::temp_dir().join("studio-hidden-fixture"),
+            tx,
+            mpsc::channel().1,
+        );
         app.data.hide_studio = true;
         app.input = "keep me".into();
         app.open_studio();

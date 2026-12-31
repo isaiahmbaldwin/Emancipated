@@ -266,13 +266,23 @@ pub fn option(ui: &mut Ui, on: bool, name: &str, detail: &str, c: Palette) -> bo
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 3.;
             let color = if on { c.accent } else { c.ink };
-            ui.add(Label::new(RichText::new(name).font(ui_font(15.)).color(color)).selectable(false));
+            ui.add(
+                Label::new(RichText::new(name).font(ui_font(15.)).color(color)).selectable(false),
+            );
             ui.add(Label::new(text(detail, 14., c.dim)).selectable(false));
         });
-    let hit = out.response.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let hit = out
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
     hit.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, on, name));
     if hit.hovered() || hit.has_focus() {
-        ui.painter().rect_stroke(hit.rect, 13, Stroke::new(1.0_f32, c.accent), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            hit.rect,
+            13,
+            Stroke::new(1.0_f32, c.accent),
+            StrokeKind::Inside,
+        );
     }
     hit.clicked()
 }

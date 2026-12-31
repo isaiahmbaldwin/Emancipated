@@ -2084,10 +2084,12 @@ for x in sys.stdin:
             } else {
                 short.push(ms);
             }
-            if want.is_some() && want == got {
+            if let Some(pane) = want
+                && want == got
+            {
                 times.push(ms);
                 // A known-answer oracle authorizes only an in-fixture label change.
-                for label in [format!("Mock pane - {}", want.unwrap()), "Home".to_string()] {
+                for label in [format!("Mock pane - {pane}"), "Home".to_string()] {
                     writeln!(view.stdin.as_mut().unwrap(), "{label}").unwrap();
                     response.clear();
                     ack.read_line(&mut response).unwrap();

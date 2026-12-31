@@ -29,11 +29,6 @@ if ($built -ne 'app') {
 # Release builds carry the signed app-local Microsoft release DLLs.
 $dest=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Emancipated'
 $exe=Join-Path $dest 'Emancipated.exe'
-if (Get-Process -Name 'Emancipated' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {
-    # Preserve any private session running in the previous release.
-    $exe=Join-Path $dest 'Emancipated-1.1.exe'
-}
-if (Get-Process -Name 'Emancipated-1.1' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {throw "Close the updated build before reinstalling."}
 foreach ($dir in 'runtime\whisper','runtime\voice','models') { [void](New-Item -ItemType Directory -Force -Path (Join-Path $dest $dir)) }
 if ($built -eq 'app') {
     foreach ($file in Get-ChildItem -LiteralPath $built -Filter '*.dll' -File) {
@@ -69,13 +64,16 @@ $studioDir=Join-Path $dest 'studio'
 [void](New-Item -ItemType Directory -Force -Path $studioDir)
 Copy-Item -LiteralPath 'studio/studio.py','studio/weights.json','studio/runtime.json','studio/prepare-runtime.ps1' -Destination $studioDir -Force
 Copy-Item -LiteralPath 'fonts/inter-OFL.txt' ,'fonts/archivo-OFL.txt','fonts/lucide-LICENSE.txt' -Destination $dest -Force
-Copy-Item -LiteralPath "$built\emancipated.exe" -Destination $exe -Force
-$cli=Join-Path $dest 'emancipated-cli.exe'
-try { Copy-Item -LiteralPath "$built\emancipated-cli.exe" -Destination $cli -Force }
-catch {
-    # Windows can rename a running program. Its session continues from the old file.
-    Move-Item -LiteralPath $cli -Destination (Join-Path $dest "emancipated-cli-old-$(Get-Date -Format yyyyMMddHHmmss).exe")
-    Copy-Item -LiteralPath "$built\emancipated-cli.exe" -Destination $cli
+Get-ChildItem -LiteralPath $dest -Filter 'emancipated*-old-*.exe' | Remove-Item -ErrorAction SilentlyContinue
+foreach ($name in 'emancipated','emancipated-cli') {
+    $target=Join-Path $dest "$name.exe"
+    if ($name -eq 'emancipated') { $target=$exe }
+    try { Copy-Item -LiteralPath "$built\$name.exe" -Destination $target -Force }
+    catch {
+        # Windows can rename a running program. Its session continues from the old file.
+        Move-Item -LiteralPath $target -Destination (Join-Path $dest "$name-old-$(Get-Date -Format yyyyMMddHHmmss).exe")
+        Copy-Item -LiteralPath "$built\$name.exe" -Destination $target
+    }
 }
 $shell=New-Object -ComObject WScript.Shell
 foreach ($folder in 'DesktopDirectory','Programs') {

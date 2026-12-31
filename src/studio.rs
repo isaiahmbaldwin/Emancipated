@@ -12,21 +12,16 @@ use windows_sys::Win32::UI::Controls::Dialogs::*;
 use zeroize::Zeroizing;
 type Bytes = Zeroizing<Vec<u8>>;
 const MAX: usize = 24_000_000;
-fn select(owner: isize, export: Option<bool>) -> Option<PathBuf> {
+fn select(owner: isize, export: Option<&str>) -> Option<PathBuf> {
     let filter: Vec<_> = match export {
         None => "Image\0*.jpg;*.jpeg;*.png\0\0",
-        Some(true) => "Animated GIF\0*.gif\0\0",
-        Some(false) => "PNG\0*.png\0\0",
+        Some("gif") => "Animated GIF\0*.gif\0\0",
+        Some("mp4") => "MP4 video\0*.mp4\0\0",
+        Some(_) => "PNG\0*.png\0\0",
     }
     .encode_utf16()
     .collect();
-    let ext: Vec<_> = if export == Some(true) {
-        "gif\0"
-    } else {
-        "png\0"
-    }
-    .encode_utf16()
-    .collect();
+    let ext: Vec<_> = export.unwrap_or("png").encode_utf16().chain([0]).collect();
     let mut path = vec![0u16; 32768];
     let mut opt = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -69,6 +64,18 @@ struct Picture {
     rgba: Bytes,
     size: [usize; 2],
     count: usize,
+}
+impl Picture {
+    fn fps(&self) -> f64 {
+        if self.count > 8 { 24. } else { 8. }
+    }
+    fn ext(&self) -> &'static str {
+        match self.count {
+            1 => "png",
+            8 => "gif",
+            _ => "mp4",
+        }
+    }
 }
 enum Update {
     Info(Value),
@@ -117,8 +124,10 @@ fn read_result(reader: &mut impl BufRead, tx: &mpsc::SyncSender<Update>) -> Opti
                 let h = v["height"].as_u64()? as usize;
                 let count = v["frames"].as_u64()? as usize;
                 let n = v["length"].as_u64()? as usize;
-                if !matches!((w, h, count), (512, 512, 1) | (384, 256, 1 | 8))
-                    || !(1..=MAX).contains(&n)
+                if !matches!(
+                    (w, h, count),
+                    (512 | 1024, 512 | 1024, 1) | (384, 256, 1 | 8) | (832, 480, 1 | 81)
+                ) || !(1..=MAX).contains(&n)
                 {
                     return None;
                 }
@@ -180,6 +189,10 @@ impl Drop for Studio {
     }
 }
 impl Studio {
+    // The AnimateDiff adapters animate a still from the first model.
+    fn motion(&self) -> bool {
+        matches!(self.index, 1 | 3)
+    }
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
@@ -191,7 +204,7 @@ impl Studio {
             result: None,
             tex: None,
             frame: usize::MAX,
-            index: 0,
+            index: 4,
             cat: serde_json::from_str(include_str!("../studio/weights.json")).unwrap(),
             status: String::new(),
             job: None,
@@ -260,7 +273,7 @@ impl Studio {
         let (tx, rx) = mpsc::sync_channel(16);
         // Keep the checked still in a zeroizing buffer between two sequential workers.
         // A blocked still or clip always terminates the request.
-        let first = op == "generate" && self.index % 2 == 1 && input.is_empty();
+        let first = op == "generate" && self.motion() && input.is_empty();
         let request=Zeroizing::new(json!({"index":if first {0}else{self.index},"op":op,"length":input.len(),"prompt":if op=="generate"{self.prompt.as_str()}else{""}}).to_string());
         let op = if first { "keyframe" } else { op };
         std::thread::spawn(move || {
@@ -293,7 +306,7 @@ impl Studio {
             "dependencies" => "Step 2/3 · Checking verified packages…",
             "inspect" => "Checking media library…",
             "keyframe" => "Creating the starting image…",
-            "generate" if self.index % 2 == 1 => "Animating the starting image…",
+            "generate" if self.motion() => "Animating the starting image…",
             _ => "Starting…",
         }
         .into();
@@ -307,7 +320,7 @@ impl Studio {
                 Ok(Update::Status(t)) => {
                     self.status = match op {
                         "keyframe" => format!("Starting image · {t}"),
-                        "generate" if self.index % 2 == 1 => format!("Animation · {t}"),
+                        "generate" if self.motion() => format!("Animation · {t}"),
                         _ => t,
                     }
                 }
@@ -379,7 +392,7 @@ impl Studio {
         let Some(pic) = self.result.as_ref().or(self.reference.as_ref()) else {
             return;
         };
-        let frame = (ui.input(|i| i.time * 8.) as usize) % pic.count;
+        let frame = (ui.input(|i| i.time * pic.fps()) as usize) % pic.count;
         if self.tex.is_none() || self.frame != frame {
             let stride = pic.size[0] * pic.size[1] * 4;
             let img = ColorImage::from_rgba_unmultiplied(
@@ -403,7 +416,8 @@ impl Studio {
                 .corner_radius(10),
         );
         if pic.count > 1 {
-            ui.ctx().request_repaint_after(Duration::from_millis(125));
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(1. / pic.fps()));
         }
     }
     fn ui(&mut self, ui: &mut Ui, c: Palette, owner: isize) {
@@ -437,7 +451,11 @@ impl Studio {
                 ));
             });
         });
-        ui.label(text("Previews stay on this PC. Export before leaving Studio to keep a result.", 14., c.dim));
+        ui.label(text(
+            "Previews stay on this PC. Export before leaving Studio to keep a result.",
+            14.,
+            c.dim,
+        ));
         if self.private {
             ui.label(text("Incognito clears the session on exit. Existing files, exports and OS or driver logs are outside its control.", 13., c.dim));
         }
@@ -458,7 +476,7 @@ impl Studio {
                     c,
                 );
                 if mode != self.index % 2 {
-                    self.index = mode;
+                    self.index = 4 + mode;
                 }
                 ComboBox::from_id_salt("media-model")
                     .width(255.)
@@ -482,7 +500,8 @@ impl Studio {
         }
         let i = self.index;
         let video = i % 2 == 1;
-        let indices = if video { vec![0, i] } else { vec![i] };
+        let motion = self.motion();
+        let indices = if motion { vec![0, i] } else { vec![i] };
         let size: u64 = indices
             .iter()
             .flat_map(|&j| self.cat[j]["files"].as_object().unwrap().values())
@@ -491,10 +510,11 @@ impl Studio {
         let ready = self.info["ready"][i].as_bool() == Some(true);
         let free = self.info["free"].as_u64();
         let needed = if video { 5200 } else { 4200 };
-        let dims = if video {
-            "384 × 256 · 8 frames"
-        } else {
-            "512 × 512"
+        let dims = match i {
+            4 => "1024 × 1024",
+            5 => "832 × 480 · 3 seconds",
+            _ if video => "384 × 256 · 8 frames",
+            _ => "512 × 512",
         };
         let fit = free.map_or("unknown".to_owned(), |v| format!("{v} MiB"));
         ui.label(text(
@@ -525,6 +545,9 @@ impl Studio {
                                 entry[0],
                                 entry[1].as_str().unwrap()
                             ));
+                            if let Some(repo) = entry[2].as_str() {
+                                ui.label(format!("From https://huggingface.co/{repo}"));
+                            }
                         }
                     }
                 });
@@ -538,7 +561,7 @@ impl Studio {
                 c.dim,
             ));
         }
-        if video && free.is_some_and(|v| (5200..6000).contains(&v)) {
+        if motion && free.is_some_and(|v| (5200..6000).contains(&v)) {
             ui.label("Low VRAM · Slower layer streaming from CPU");
         }
         if !self.status.is_empty() {
@@ -607,7 +630,7 @@ impl Studio {
             }
         });
         if let Some(action) = self.confirm {
-            ui.label(match action{"prepare"=>"Set up missing runtime packages and selected model files, then generate locally? Review the sizes and licenses above. Downloads from Python.org, PyPI, PyTorch and Hugging Face receive no prompt or image.","runtime"=>"Download the private runtime from Python.org, PyPI and PyTorch? No changes to PATH.","remove" if i==0=>"Removing the shared base also disables both motion adapters.","remove"=>"Remove the selected model files?",_=>"Review Model files and the license terms before downloading from Hugging Face. No prompts or images are sent."});
+            ui.label(match action{"prepare"=>"Set up missing runtime packages and selected model files, then generate locally? Review the sizes and licenses above. Downloads from Python.org, PyPI, PyTorch, GitHub and Hugging Face receive no prompt or image.","runtime"=>"Download the private runtime from Python.org, PyPI, PyTorch and GitHub? No changes to PATH.","remove" if i==0=>"Removing the shared base also disables both motion adapters.","remove"=>"Remove the selected model files?",_=>"Review Model files and the license terms before downloading from Hugging Face. No prompts or images are sent."});
             ui.horizontal(|ui| {
                 if ui.button("Confirm").clicked() {
                     if action == "prepare" {
@@ -705,9 +728,9 @@ impl Studio {
                 }
                 if let Some(pic) = &self.result
                     && ui.add_enabled(!busy, Button::new("Export")).clicked()
-                    && let Some(path) = select(owner, Some(pic.count > 1))
+                    && let Some(path) = select(owner, Some(pic.ext()))
                 {
-                    let ext = if pic.count > 1 { "gif" } else { "png" };
+                    let ext = pic.ext();
                     self.status = if path
                         .extension()
                         .is_some_and(|v| v.eq_ignore_ascii_case(ext))
@@ -720,7 +743,7 @@ impl Studio {
                 }
             });
         });
-        if video {
+        if motion {
             ui.label(text(
                 "Without a reference, Studio generates a starting image first. Motion can change the first frame.",
                 13.,
@@ -895,6 +918,33 @@ mod tests {
         assert!(st.reference.is_none());
         st.clear(&ctx);
         assert!(st.prompt.is_empty() && st.result.is_none() && st.reference.is_none());
+    }
+    #[test]
+    #[ignore = "Explicit offline GPU test. Requires the default Studio models."]
+    fn default_models_from_prompt() {
+        let ctx = Context::default();
+        let mut st = Studio::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+        let wait = |st: &mut Studio| {
+            let start = std::time::Instant::now();
+            while st.busy() && start.elapsed() < Duration::from_secs(180) {
+                st.poll(&ctx);
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            assert!(!st.busy());
+        };
+        wait(&mut st);
+        for (index, size, count, ext) in [(4, [1024, 1024], 1, "png"), (5, [832, 480], 81, "mp4")] {
+            st.index = index;
+            st.prompt = "A yellow sailboat moving on a blue lake, green hills".into();
+            st.run("generate", None);
+            assert_eq!(st.job.as_ref().unwrap().op, "generate");
+            wait(&mut st);
+            let pic = st
+                .result
+                .as_ref()
+                .unwrap_or_else(|| panic!("{}", st.status));
+            assert_eq!((pic.size, pic.count, pic.ext()), (size, count, ext));
+        }
     }
     #[test]
     fn bounded_ipc() {

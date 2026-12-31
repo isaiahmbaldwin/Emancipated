@@ -16,12 +16,13 @@ spec.loader.exec_module(studio)
 class StudioTest(unittest.TestCase):
     def test_manifest(self):
         for i in range(len(studio.CAT)):
-            for _, name, size, sha in studio.files(i):
-                self.assertFalse(Path(name).is_absolute())
-                self.assertNotIn('..', Path(name).parts)
+            for path, url, size, sha in studio.files(i):
+                self.assertTrue(path.is_relative_to(studio.ROOT))
+                self.assertNotIn('..', path.parts)
+                self.assertTrue(url.startswith('https://huggingface.co/'))
                 self.assertGreater(size, 0)
                 self.assertEqual(len(bytes.fromhex(sha)), 32)
-            print(studio.NAMES[i], sum(entry[2] for entry in studio.files(i)))
+            print(studio.CAT[i]['name'], sum(entry[2] for entry in studio.files(i)))
 
     def test_transfer(self):
         stop = threading.Event()
@@ -60,7 +61,7 @@ class StudioTest(unittest.TestCase):
         modules = {'torch': torch, 'diffusers': diffusers, 'safetensors.torch': MagicMock()}
         with patch.dict('sys.modules', modules), patch.object(studio, 'prepare'), \
                 patch.object(studio, 'free_memory', return_value=7200):
-            for i in range(len(studio.CAT)):
+            for i in range(studio.IMAGE):
                 for ref in (None, object()):
                     with self.subTest(model=i, reference=bool(ref)):
                         if i in studio.MOTION:
@@ -85,6 +86,35 @@ class StudioTest(unittest.TestCase):
                         else:
                             self.assertIs(args.get('image'), ref)
                         pipe.maybe_free_model_hooks.assert_called()
+
+    def test_remove_keeps_shared_files(self):
+        cat = [dict(repo='a', revision='r0', files={'base': (1, ''), 'check': (1, '')}),
+               dict(repo='b', revision='r1', files={'one': (1, ''), 'check': (1, '', 'a', 'r0')}),
+               dict(repo='c', revision='r2', files={'two': (1, ''), 'check': (1, '', 'a', 'r0')})]
+        with tempfile.TemporaryDirectory() as temp, patch.object(studio, 'ROOT', Path(temp)), \
+                patch.object(studio, 'CAT', cat), patch.object(studio, 'MOTION', {}):
+            for i in range(3):
+                for path, *_ in studio.files(i):
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_bytes(b'x')
+            for i in (1, 0):
+                studio.remove(i)
+            self.assertFalse((Path(temp) / 'r1/one').exists())
+            self.assertTrue(studio.installed(2))
+            studio.remove(2)
+            self.assertFalse((Path(temp) / 'r0/check').exists())
+
+    def test_flagged_output_is_never_returned(self):
+        for index in (studio.IMAGE, studio.VIDEO):
+            for flagged in (True, False):
+                with patch.object(studio, 'prepare'), patch.object(studio, 'free_memory', return_value=7200), \
+                        patch.object(studio, 'compact_render', return_value=['frame']), \
+                        patch.object(studio, 'withheld', return_value=flagged):
+                    if flagged:
+                        with self.assertRaisesRegex(ValueError, 'withheld'):
+                            studio.render(index, 'a tree', None, threading.Event(), Mock())
+                    else:
+                        self.assertEqual(studio.render(index, 'a tree', None, threading.Event(), Mock()), ['frame'])
 
     def test_busy_gpu(self):
         with patch.object(studio, 'free_memory', return_value=505), patch.object(studio, 'prepare') as load:
