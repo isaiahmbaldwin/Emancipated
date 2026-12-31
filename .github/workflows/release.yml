@@ -28,7 +28,7 @@ jobs:
         run: |
           $out = New-Item -ItemType Directory Emancipated/app -Force
           Copy-Item target/release/emancipated.exe, target/release/emancipated-cli.exe $out
-          Copy-Item Setup.cmd, install.ps1, prepare.ps1, assets.json, LICENSE, README.md, fonts Emancipated -Recurse
+          Copy-Item Setup.cmd, install.ps1, prepare.ps1, assets.json, LICENSE, README.md, fonts, studio Emancipated -Recurse
           # The licenses of the Rust libraries inside the programs.
           (cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json).packages | Where-Object source | ForEach-Object {
             "===== $($_.name) $($_.version) ($($_.license))"

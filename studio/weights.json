@@ -140,5 +140,19 @@
         "3e4c08995484ee61270175e9e7a072b66a6e4eeb5f0c266667fe1f45b90daf9a"
       ]
     }
+  },
+  {
+    "repo": "ByteDance/AnimateDiff-Lightning",
+    "revision": "027c893eec01df7330f5d4b733bc9485ee02e8b2",
+    "files": {
+      "LICENSE.md": [
+        14349,
+        "9114c6dd32957cc8e6cca4bae7ba368a047cab1b95598b465f18a42976c70ee9"
+      ],
+      "animatediff_lightning_2step_diffusers.safetensors": [
+        907702248,
+        "fbd62904484d3e0842aa6c2f12d919ef91bacac45d36b1a13ae1ba10b5da4fdd"
+      ]
+    }
   }
 ]

@@ -7,18 +7,20 @@ from tkinter import filedialog, messagebox, ttk
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ['LOCALAPPDATA']) / 'Emancipated' / 'Media'
 CAT = json.loads((HERE / 'weights.json').read_text())
-NAMES = ['SD 1.5', 'AnimateDiff Lightning', 'SD Turbo']
-LICENSE = ['CreativeML Open RAIL-M', 'CreativeML Open RAIL-M', 'Stability AI · research / non-commercial']
+NAMES = ['SD 1.5', 'AnimateDiff Lightning', 'SD Turbo', 'AnimateDiff Lightning 2-step']
+LICENSE = ['CreativeML Open RAIL-M', 'CreativeML Open RAIL-M', 'Stability AI · research / non-commercial', 'CreativeML Open RAIL-M']
 RUNTIME = ROOT / 'env' / 'Scripts' / 'python.exe'
 os.environ.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1',
                   HF_HUB_DISABLE_IMPLICIT_TOKEN='1', TOKENIZERS_PARALLELISM='false')
 MB = 10**6
 
+MOTION = {1: 4, 3: 2}
+
 def deps(index):
-    return [0, 1] if index == 1 else [index]
+    return [0, index] if index in MOTION else [index]
 
 def folder(i):
-    return ROOT / CAT[i]['revision']
+    return ROOT / (CAT[i]['revision'] + ('-2step' if i == 3 else ''))
 
 def files(index):
     for i in deps(index):
@@ -64,7 +66,7 @@ def prepare(index, download, cancel, status):
     def advance(n):
         nonlocal done
         done += n
-        status(f'Checking weights   {done/total:.1%}    {done/MB:.0f} / {total/MB:.0f} MB')
+        status(f'Model files   {done/total:.1%}    {done/MB:.0f} / {total/MB:.0f} MB')
     for i,name,size,sha in entries:
         path = folder(i)/name
         if path.is_file():
@@ -100,7 +102,7 @@ def load_reference(path, size):
         return ImageOps.fit(ImageOps.exif_transpose(im).convert('RGB'),size)
 
 def render(index, prompt, reference, cancel, status):
-    if free_memory() < (6000 if index==1 else 4200):
+    if free_memory() < (6000 if index in MOTION else 4200):
         raise ValueError('Too little free VRAM. Wait for other GPU work to finish.')
     prepare(index,False,cancel,status)
     status('Loading local components…')
@@ -111,21 +113,21 @@ def render(index, prompt, reference, cancel, status):
     if not torch.cuda.is_available():
         raise ValueError('CUDA runtime required')
     options=dict(torch_dtype=torch.float16,variant='fp16',local_files_only=True,use_safetensors=True)
-    base=AutoPipelineForText2Image.from_pretrained(str(folder(0 if index==1 else index)),**options)
+    base=AutoPipelineForText2Image.from_pretrained(str(folder(0 if index in MOTION else index)),**options)
     def step(pipe, i, t, values):
         check(cancel)
         status(f'Generating · step {i+1}')
         return values
     args=dict(prompt=prompt,callback_on_step_end=step)
     check(cancel)
-    if index==1:
+    if index in MOTION:
         adapter=MotionAdapter().to(dtype=torch.float16)
-        adapter.load_state_dict(load_file(str(folder(1)/'animatediff_lightning_4step_diffusers.safetensors')))
+        adapter.load_state_dict(load_file(str(folder(index)/f'animatediff_lightning_{MOTION[index]}step_diffusers.safetensors')))
         cls=AnimateDiffVideoToVideoPipeline if reference else AnimateDiffPipeline
         pipe=cls(vae=base.vae,text_encoder=base.text_encoder,tokenizer=base.tokenizer,
                   unet=base.unet,motion_adapter=adapter,scheduler=EulerDiscreteScheduler.from_config(
                   base.scheduler.config,timestep_spacing='trailing',beta_schedule='linear'))
-        args.update(height=256,width=384,num_inference_steps=4,guidance_scale=1.)
+        args.update(height=256,width=384,num_inference_steps=MOTION[index],guidance_scale=1.)
         if reference:
             args.update(video=[[reference]*8],strength=0.75)
         else:
@@ -145,7 +147,7 @@ def render(index, prompt, reference, cancel, status):
         with torch.inference_mode():
             output=pipe(**args)
             check(cancel)
-            if index==1:
+            if index in MOTION:
                 frames=output.frames[0]
                 import numpy as np
                 pixels=np.array([np.asarray(f) for f in frames],dtype=np.float32)/255
@@ -191,7 +193,7 @@ class Window:
         tk.Checkbutton(top,text='INCOGNITO',variable=self.private,command=self.toggle,
                        bg='#151517',fg='white',selectcolor='#28282b').pack(side='right')
         r=row()
-        self.model=ttk.Combobox(r,state='readonly',width=29,values=['Image · SD 1.5','Video · AnimateDiff Lightning','Image · SD Turbo'])
+        self.model=ttk.Combobox(r,state='readonly',width=29,values=['Image · SD 1.5','Video · AnimateDiff Lightning','Image · SD Turbo','Video · Lightning 2-step'])
         self.model.current(0)
         self.model.pack(side='left',padx=(0,10))
         self.model.bind('<<ComboboxSelected>>',self.select)
@@ -199,6 +201,7 @@ class Window:
         button(r,'REMOVE',self.remove)
         button(r,'FILES + LICENSE',self.details)
         tk.Label(row(),textvariable=self.info,bg='#151517',fg='#cbcbcf',justify='left').pack(anchor='w')
+        tk.Label(row(),text='Private previews stay in memory. Save As creates a file. Windows and driver logs are outside Studio.',bg='#151517',fg='#aaaab0').pack(anchor='w')
         self.prompt=tk.Text(row(),height=3,bg='#202023',fg='white',insertbackground='white',font=('Segoe UI',12),wrap='word')
         self.prompt.pack(fill='x')
         r=row()
@@ -224,7 +227,7 @@ class Window:
         self.clear()
         size=sum(n for _,_,n,_ in files(i))/1e9
         installed=all((folder(k)/p).is_file() for k,p,*_ in files(i))
-        self.info.set(f'{LICENSE[i]}  ·  {size:.2f} GB  ·  '+ ('384×256, 8 frames · 6 GB free VRAM' if i==1 else '512×512 · 4.2 GB free VRAM')+
+        self.info.set(f'{LICENSE[i]}  ·  {size:.2f} GB  ·  '+ ('384×256, 8 frames · 6000 MiB free VRAM' if i in MOTION else '512×512 · 4200 MiB free VRAM')+
                       ('\nInstalled · verified before rendering' if installed else '\nModel download required'))
         try:
             self.status.set(f'{free_memory()} MiB free · '+('Runtime ready' if RUNTIME.exists() else 'Set up the local Python runtime before generating.'))
@@ -260,7 +263,7 @@ class Window:
         path=filedialog.askopenfilename(filetypes=[('Still image','*.png *.jpg *.jpeg')])
         if path:
             try:
-                image=load_reference(path,(384,256) if self.selection==1 else (512,512))
+                image=load_reference(path,(384,256) if self.selection in MOTION else (512,512))
                 self.frames=[]
                 self.path=image
                 self.show(image)
@@ -357,6 +360,7 @@ class Window:
 
 if __name__=='__main__':
     import ctypes
+    ctypes.windll.kernel32.CreateMutexW.restype=ctypes.c_void_p
     lock=ctypes.windll.kernel32.CreateMutexW(None,False,"Local\\Emancipated.Media")
     if not lock or ctypes.windll.kernel32.GetLastError()==183:sys.exit(1)
     window=tk.Tk()
@@ -370,6 +374,12 @@ if __name__=='__main__':
         app.model.current(1)
         app.select()
         assert "384" in app.info.get()
+        app.private.set(True)
+        app.path=object()
+        app.toggle()
+        assert not app.path and not app.frames
+        app.model.current(3)
+        app.select()
+        assert "384" in app.info.get()
         window.after(250,app.close)
     window.mainloop()
-

@@ -64,11 +64,31 @@ By default the agent asks before each command, file write, web search and page f
 
 `search` sends the query to DuckDuckGo's instant-answer API and, if that has nothing, to Wikipedia. `web` fetches an HTTPS page and keeps its text. Inference stays on this PC. Commands the agent runs can also go online by themselves. One request can take up to 16 steps, and older tool output is dropped to fit the 8,192-token context.
 
+## Concurrent chat and local media preview
+
+Switch regular chats during replies. Enter queues a follow-up and Shift+Enter inserts a newline. Send Now requests cancellation, keeps returned text and starts a new turn ahead of the queue. Stop clears that queue. Four regular streams and eight queued messages per chat bound memory use. Local inference runs serially. Calls, actions and private sessions stay in the foreground.
+
+**Studio** opens a local Python window from Rust. Close it to resume chat. With Python 3.12 x64 and Tk installed, run **studio/prepare-runtime.ps1** once to install the optional PyTorch CUDA and Diffusers environment. Allow 12 GiB for setup in addition to weights. The script prints the resulting runtime size. No weights download automatically.
+
+| Model | Total files | Defaults |
+| --- | ---: | --- |
+| [SD 1.5](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5) | 2.742 GB | 512 square, 18 steps |
+| [AnimateDiff Lightning](https://huggingface.co/ByteDance/AnimateDiff-Lightning) | 3.650 GB including SD 1.5 | 384 × 256, 8 frames, 4 steps or optional 2-step adapter |
+| [SD Turbo](https://huggingface.co/stabilityai/sd-turbo/blob/main/LICENSE.md) | 2.582 GB | 512 square, 1 text step, review noncommercial terms |
+
+**Files + License** lists revisions and checksums. Install, cancel or remove weights individually. Each video adapter adds 908 MB to SD 1.5. Removing the base disables both. Studio checks disk space and verifies files before use. CPU offloading needs system RAM. The NVIDIA free memory checks of 4200 MiB for images and 6000 MiB for video are estimates. Peak memory and speed remain unverified.
+
+**Reference** accepts a JPEG or PNG up to 24 MB and 16 megapixels. For animation the [video-to-video pipeline](https://huggingface.co/docs/diffusers/api/pipelines/animatediff) starts from a repeated still, so the first frame may change. Clear returns to text only. Save As exports PNG or GIF. Incognito starts on and requests capture exclusion. Both modes keep prompts, references and previews in memory only. Switching modes clears them. Only weights use temporary download files, cleaned at startup. OS dialogs, paging, driver logs, clipboard, existing files and exports are outside this guarantee.
+
 ## Freebird
 
 **Freebird** in the sidebar, or **Ctrl + Shift + Space** while the app is running, turns the window into a small bar at the top of the screen, above your other apps. Type or say a task and it works in your real apps: it looks at the screen, uses the mouse and keyboard, opens apps and sites, reads and writes files, and runs commands. Actions start as soon as the model has written each one. Keep talking while it works, and what you add is done next. It never speaks. It shows, tells and asks with arrows, circles and notes drawn on the screen.
 
-It learns. What worked and what you prefer is saved in your encrypted library, so repeated tasks go faster, and simple ones such as opening an app run without a model at all. The Freebird window lists what it learned and can forget it.
+In **Settings → Voice**, save, edit or reset vocabulary and optional examples. A line like **pasivity | Passivity | pass iv ity** changes one exact word in dictation and adjusts read-aloud pronunciation. A corrected Freebird command waits for review. Enable reviewed examples to use **calendar => prefer week view** for relevant local tasks. Plain preference lines apply generally. Keep secrets out. Examples are hints, never permissions. Incognito skips them. There is no retraining or automatic replay.
+
+**Window Reader** is separate from **Start Agent**. Pick one window and start, pause or stop. [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/uwp/audio-video-camera/screen-capture) supplies a two-frame pool. Local OCR reads changed frames at 400–1600 ms intervals. Minimizing or resizing the target ends capture. Ask Local summarizes up to 4096 UTF-16 units with the selected local chat model without tools. Closing the reader discards the session.
+
+Voice uses local recognition with a rolling five-second preview during longer utterances. Only the final transcript feeds the conversation. [OpenAI Realtime](https://platform.openai.com/docs/guides/realtime) and [Anthropic vision](https://docs.anthropic.com/en/docs/build-with-claude/vision) were reviewed for comparison. Neither powers local dictation or the reader. The table below describes the separate action agent.
 
 | What runs it | Sees | Where data goes |
 | --- | --- | --- |
@@ -78,9 +98,9 @@ It learns. What worked and what you prefer is saved in your encrypted library, s
 
 The cloud choices start the official Claude Code or Codex program already installed on this PC and use its sign-in, so usage counts toward your plan's limits. Emancipated never reads those credentials. This is meant for your own use on your own plan. Local 8B models manage short tasks such as opening an app or pressing a few buttons, and often fail longer ones.
 
-- **Approval** is needed before commands, file writes, web tools, sending, buying, deleting, installing, or closing a window you did not ask to close. Button names and the model's own judgment decide what counts, so a risky click can be missed. **Autonomous** in Settings removes every question.
+- **Approval** is needed before commands, file writes, web tools, sending, buying, deleting, installing, or closing a window you did not ask to close. Button names and the model's own judgment decide what counts, so a risky click can be missed. Freebird keeps confirmation enabled independently of Agent settings.
 - **You come first.** Moving the mouse or typing pauses it. Esc twice within a second, STOP, or saying "stop" ends the task. Input hooks run only during a task and note the time of your input and the Esc key, never what you type.
-- The conversation is gone when you leave. Only what it learned is kept. Freebird is off in Incognito.
+- The conversation is gone when you leave. Personalization is saved manually. Freebird is off in Incognito.
 - It cannot control programs running as administrator or the Windows permission screen, and it sees a picture per step, not live video.
 
 ## Use it from other AI tools
