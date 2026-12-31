@@ -111,6 +111,12 @@ fn show(e: Event) {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("mcp-catalog")) {
+        if std::env::args_os().len() != 2 {
+            std::process::exit(2)
+        }
+        return emancipated::mcp::serve_catalog();
+    }
     if std::env::args().nth(1).as_deref() == Some("mcp") {
         // For other AI tools: speaks MCP on standard input and output.
         let auto = std::env::args().any(|a| a == "--auto");

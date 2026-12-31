@@ -19,6 +19,8 @@ pub struct Library {
     #[serde(default)]
     pub vocabulary: String,
     #[serde(default)]
+    pub brave_alias: bool,
+    #[serde(default)]
     pub free_personal: bool,
     #[serde(default)]
     pub examples: String,
@@ -174,6 +176,10 @@ mod tests {
         assert!(Vault::open(&path).is_err());
         v.save(&l).unwrap();
         l.memory = "secret sample".into();
+        l.vocabulary = "pasivity|Passivity|pass iv ity".into();
+        l.brave_alias = true;
+        l.examples = "garden => prefer blue".into();
+        l.free_personal = true;
         l.chats.push(Chat {
             title: "Sample".into(),
             turns: vec![Turn {
@@ -186,7 +192,24 @@ mod tests {
         drop(v);
         let mut bytes = fs::read(path.join("library.vault")).unwrap();
         assert!(!bytes.windows(6).any(|w| w == b"secret"));
-        assert_eq!(Vault::open(&path).unwrap().1.memory, "secret sample");
+        assert!(!bytes.windows(8).any(|w| w == b"pasivity"));
+        let (v, mut restored) = Vault::open(&path).unwrap();
+        assert_eq!(restored.memory, "secret sample");
+        assert!(restored.brave_alias && restored.free_personal);
+        assert_eq!(
+            crate::voice::correct("pasivity", &restored.vocabulary, false),
+            "Passivity"
+        );
+        assert_eq!(restored.examples, l.examples);
+        restored.vocabulary.clear();
+        restored.examples.clear();
+        restored.brave_alias = false;
+        v.save(&restored).unwrap();
+        drop(v);
+        let (_, cleared) = Vault::open(&path).unwrap();
+        assert!(
+            !cleared.brave_alias && cleared.vocabulary.is_empty() && cleared.examples.is_empty()
+        );
         let end = bytes.len() - 1;
         bytes[end] ^= 1;
         assert!(protect(&bytes, false).is_err());

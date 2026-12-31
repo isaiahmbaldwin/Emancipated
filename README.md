@@ -76,7 +76,7 @@ Switch regular chats during replies. Enter queues a follow-up and Shift+Enter in
 
 **Studio** lives in the sidebar (Ctrl+Shift+S). Finish active inference first. Chat releases its model before entering Studio. Leaving clears the media session. A hidden, short-lived Python process performs one local operation through pipes with bounded inputs and outputs. No Tk window, exposed service, account, or developer tools are needed.
 
-On Windows 11 x64 choose **Set up runtime** in Studio. This optional download uses [Python 3.12.10 embedded](https://www.python.org/downloads/release/python-31210/) and 33 pinned binary wheels from PyPI and the [official PyTorch CUDA 12.8 index](https://pytorch.org/get-started/previous-versions/). Each file is checked against a SHA-256 digest before extraction. Allow 16 GiB free during installation. Runtime downloads total 3.53 GB, occupying about 7.62 GB installed. Model files are additional. The starter pair adds 3.65 GB for roughly 11.27 GB installed in total, excluding the main app, chat models and filesystem overhead. CUDA media generation needs an NVIDIA GPU with a compatible driver. Local text chat has a slower CPU fallback. Inference uses local safetensors without remote Python modules.
+On Windows 11 x64 choose **Set up runtime** in Studio, or enter a prompt and choose **Set up and generate**. Confirm the downloads after reviewing the license, sources and sizes. Setup reuses verified packages and proceeds to local generation if enough GPU memory remains. This optional download uses [Python 3.12.10 embedded](https://www.python.org/downloads/release/python-31210/) and 33 pinned binary wheels from PyPI and the [official PyTorch CUDA 12.8 index](https://pytorch.org/get-started/previous-versions/). Each file is checked against a SHA-256 digest before extraction. Allow 16 GiB free during installation. Runtime downloads total 3.53 GB, occupying about 7.62 GB installed. Model files are additional. The starter pair adds 3.65 GB for roughly 11.27 GB installed in total, excluding the main app, chat models and filesystem overhead. CUDA media generation needs an NVIDIA GPU with a compatible driver. Local text chat has a slower CPU fallback. Inference uses local safetensors without remote Python modules.
 
 | Model | Total files | Defaults |
 | --- | ---: | --- |
@@ -84,13 +84,15 @@ On Windows 11 x64 choose **Set up runtime** in Studio. This optional download us
 | [AnimateDiff Lightning](https://huggingface.co/ByteDance/AnimateDiff-Lightning) | 3.650 GB including SD 1.5 | 384 × 256, 8 frames, 4 steps or optional 2-step adapter |
 | [SD Turbo](https://huggingface.co/stabilityai/sd-turbo/blob/main/LICENSE.md) | 2.582 GB | 512 square, 1 text step, review noncommercial terms |
 
-**Model files** lists revisions and checksums. Install, cancel or remove weights individually. Each video adapter adds 908 MB to SD 1.5. Removing the base disables both. Studio checks disk space and verifies files before use. CPU offloading needs system RAM. The NVIDIA free memory checks of 4200 MiB for images and 6000 MiB for video are estimates. Peak memory and speed remain unverified.
+**Model files** lists revisions and checksums. Install, cancel or remove weights individually. Each video adapter adds 908 MB to SD 1.5. Removing the base disables both. Studio checks disk space and verifies files before use. CPU offloading needs system RAM. Allow at least 4200 MiB of free NVIDIA memory for images and 5200 MiB for video. Below 6000 MiB, video uses [sequential CPU offloading](https://huggingface.co/docs/diffusers/optimization/memory) with a 3 GiB PyTorch allocator cap. Other processes and driver allocations can still cause memory pressure.
 
-**Reference** accepts a JPEG or PNG up to 24 MB and 16 megapixels. For animation the [video-to-video pipeline](https://huggingface.co/docs/diffusers/api/pipelines/animatediff) starts from a repeated still, so the first frame may change. Clear returns to text only. Export writes PNG or GIF. Incognito starts on and requests capture exclusion. Both modes keep prompts, references and previews in memory only. Switching modes clears them. Interrupted model parts are removed at the next worker start. Incomplete runtime packages resume at package boundaries on retry. OS dialogs, paging, driver logs, clipboard, existing files and exports are outside this guarantee.
+**Reference** accepts a JPEG or PNG up to 24 MB and 16 megapixels. For animation the [video-to-video pipeline](https://huggingface.co/docs/diffusers/api/pipelines/animatediff) starts from a repeated still, so the first frame may change. Clear returns to text only. For text-to-video, Studio first creates a checked SD 1.5 starting image in memory, then animates it. A supplied reference skips the first pass. A withheld image or clip ends the request. Export writes PNG or GIF. Incognito starts on and requests capture exclusion. Both modes keep prompts, references and previews in memory only. Switching modes clears them. Interrupted model parts are removed at the next worker start. Incomplete runtime packages resume at package boundaries on retry. OS dialogs, paging, driver logs, clipboard, existing files and exports are outside this guarantee.
 
 ## Freebird
 
-**Freebird** in the sidebar or **Alt+B** in the focused window opens setup. Hold Alt to see shortcuts. Choose a provider and click **Start session** for a floating bar with the microphone off. Stop cancels the current task. Closing the bar restores your draft. Type or say a task and it works in your real apps: it looks at the screen, uses the mouse and keyboard, opens apps and sites, reads and writes files, and runs commands. Actions start as soon as the model has written each one. Keep talking while it works, and what you add is done next. It never speaks. It shows, tells and asks with arrows, circles and notes drawn on the screen.
+Freebird uses local Whisper speech recognition with partial transcripts. **Settings → Voice** can suggest Brave for “open brace”, “start brace” or “launch brace”. This switch defaults to off. While idle, exact spoken launch requests for Brave, Notepad or Calculator display a confirmation locally. Choose Open to request a standard Windows installation or Cancel to discard. A missing application produces an error. Freebird cannot start in incognito.
+
+**Freebird** in the sidebar or **Alt+B** in the focused window opens setup. Hold Alt to see shortcuts. Choose a provider and click **Start session** for a floating bar with the microphone off by default. You can opt into microphone use for that session in setup. Stop cancels the current task. Closing the bar restores your draft. Type or say a task and it works in your real apps: it looks at the screen, uses the mouse and keyboard, opens apps and sites, reads and writes files, and runs commands. Actions start as soon as the model has written each one. Keep talking while it works, and what you add is done next. It never speaks. It shows, tells and asks with arrows, circles and notes drawn on the screen.
 
 In **Settings → Voice**, save, edit or reset vocabulary and optional examples. A line like **pasivity | Passivity | pass iv ity** changes one exact word in dictation and adjusts read-aloud pronunciation. A corrected Freebird command waits for review. Enable reviewed examples to use **calendar => prefer week view** for relevant local tasks. Plain preference lines apply generally. Keep secrets out. Examples are hints, never permissions. Incognito skips them. There is no retraining or automatic replay.
 
@@ -111,7 +113,31 @@ The cloud choices start the official Claude Code or Codex program already instal
 - The conversation is gone when you leave. Personalization is saved manually. Freebird is off in Incognito.
 - It cannot control programs running as administrator or the Windows permission screen, and it sees a picture per step, not live video.
 
+### Repeating the offline Freebird checks
+
+Run the normal Rust suite for session cancellation, corrections, reviewed examples, project separation and vault persistence. The optional speech benchmark uses a developer copy of the trusted packaged speech files in `dist/polished/runtime` and `dist/polished/models`, plus Python with Tk for a visible synthetic window. Neither a microphone nor a provider key is used. It synthesizes US and UK voices in memory, times CPU Whisper and simulates the pause before final dispatch. It displays a proposal and changes a label in a disposable test window only when it matches the expected action, then restores the label. No real app is opened by a spoken command. The figures exclude human approval time and model inference.
+
+Run these commands in a fresh PowerShell session. The baseline uses the older audio context, decoding settings and pause duration with the same CPU constraint, transcript cleanup and intent parser for both runs. The longer set includes ambiguous and negative commands. Unset both variables for the short current set.
+
+```powershell
+cargo test --release --locked -j1
+$env:EMANCIPATED_HELD_OUT = "1"
+cargo test --release --locked -j1 --lib synthetic_app_review -- --ignored --nocapture
+$env:EMANCIPATED_BASELINE = "1"
+cargo test --release --locked -j1 --lib synthetic_app_review -- --ignored --nocapture
+Remove-Item Env:EMANCIPATED_BASELINE, Env:EMANCIPATED_HELD_OUT
+```
+
 ## Use it from other AI tools
+
+For a read-only [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) connection, use the following optional entry in your Codex config.toml, updating the executable path to your local copy. Restart Codex and check that only `catalog_info` appears. The command accepts no tool arguments and returns only public built-in model names. It starts no listener, model, desktop controller or profile. [ChatGPT connectors](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) require a separate supported connection. This configuration stays on local stdio.
+
+```toml
+[mcp_servers.emancipated_catalog]
+command = 'C:\Apps\Emancipated\emancipated-cli.exe'
+args = ["mcp-catalog"]
+enabled_tools = ["catalog_info"]
+```
 
 `emancipated-cli.exe mcp` is an [MCP](https://modelcontextprotocol.io) server on standard input and output, with no network port. **Settings** has buttons that add it to Claude Code and ChatGPT, or copy the setup for another tool. It offers `models`, `ask` (a local model), `screen`, `act` (mouse, keyboard, files, commands) and `freebird` (a whole task). Risky actions show a Windows Yes or No question unless you add `--auto`. A connected tool can see your screen, so add only tools you trust. The model is unloaded after three idle minutes. It loads separately from the app's own, so use one at a time on an 8 GB card.
 

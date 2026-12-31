@@ -167,12 +167,15 @@ pub(super) struct Studio {
     status: String,
     job: Option<JobState>,
     info: Value,
+    preparing: bool,
     confirm: Option<&'static str>,
     root: PathBuf,
     details: bool,
+    setup_retry: bool,
 }
 impl Drop for Studio {
     fn drop(&mut self) {
+        self.preparing = false;
         self.prompt.zeroize();
     }
 }
@@ -193,9 +196,11 @@ impl Studio {
             status: String::new(),
             job: None,
             info: Value::Null,
+            preparing: false,
             confirm: None,
             root,
             details: false,
+            setup_retry: false,
         };
         if ready_runtime() {
             st.run("inspect", None);
@@ -203,6 +208,7 @@ impl Studio {
         st
     }
     pub fn clear(&mut self, ctx: &Context) {
+        self.preparing = false;
         self.prompt.zeroize();
         self.reference = None;
         self.result = None;
@@ -242,7 +248,9 @@ impl Studio {
             .stderr(Stdio::null())
             .spawn()
         else {
-            self.status = "Cannot start the private media runtime.".into();
+            self.preparing = false;
+            self.setup_retry = matches!(op, "runtime" | "dependencies");
+            self.status = "Cannot start the private runtime. Check Windows application permissions and retry.".into();
             return;
         };
         let mut stdin = child.stdin.take().unwrap();
@@ -250,7 +258,11 @@ impl Studio {
         let child = Arc::new(Mutex::new(Some(child)));
         let guard = child.clone();
         let (tx, rx) = mpsc::sync_channel(16);
-        let request=Zeroizing::new(json!({"index":self.index,"op":op,"length":input.len(),"prompt":if op=="generate"{self.prompt.as_str()}else{""}}).to_string());
+        // Keep the checked still in a zeroizing buffer between two sequential workers.
+        // A blocked still or clip always terminates the request.
+        let first = op == "generate" && self.index % 2 == 1 && input.is_empty();
+        let request=Zeroizing::new(json!({"index":if first {0}else{self.index},"op":op,"length":input.len(),"prompt":if op=="generate"{self.prompt.as_str()}else{""}}).to_string());
+        let op = if first { "keyframe" } else { op };
         std::thread::spawn(move || {
             let response = if op == "runtime"
                 || writeln!(stdin, "{}", *request)
@@ -268,11 +280,23 @@ impl Studio {
             }
             let _ = proc.wait();
             let _ = tx.send(response.unwrap_or_else(|| {
-                Update::Error("Worker stopped. Check runtime, disk space and memory.".into())
+                Update::Error(match op{
+                    "runtime"=>"Windows did not finish the Python bootstrap. Check script permissions and retry.",
+                    "dependencies"=>"Runtime verification stopped. Check free memory and retry to reuse verified packages.",
+                    _=>"Worker stopped. Check runtime, disk space and memory."
+                }.into())
             }));
         });
         self.job = Some(JobState { rx, child, op });
-        self.status = "Starting…".into();
+        self.status = match op {
+            "runtime" => "Step 1/3 · Starting private Python setup…",
+            "dependencies" => "Step 2/3 · Checking verified packages…",
+            "inspect" => "Checking media library…",
+            "keyframe" => "Creating the starting image…",
+            "generate" if self.index % 2 == 1 => "Animating the starting image…",
+            _ => "Starting…",
+        }
+        .into();
         self.confirm = None;
     }
     fn poll(&mut self, ctx: &Context) {
@@ -280,7 +304,13 @@ impl Studio {
         let op = job.op;
         let event = loop {
             match job.rx.try_recv() {
-                Ok(Update::Status(t)) => self.status = t,
+                Ok(Update::Status(t)) => {
+                    self.status = match op {
+                        "keyframe" => format!("Starting image · {t}"),
+                        "generate" if self.index % 2 == 1 => format!("Animation · {t}"),
+                        _ => t,
+                    }
+                }
                 Ok(e) => break e,
                 Err(mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(80));
@@ -291,15 +321,33 @@ impl Studio {
         };
         self.job = None;
         match event {
-            Update::Error(t) => self.status = t,
+            Update::Error(t) => {
+                self.preparing = false;
+                self.setup_retry = matches!(op, "runtime" | "dependencies");
+                self.status = t;
+            }
             Update::Info(v) => {
                 self.info = v;
-                self.status.clear();
+                self.setup_retry = false;
+                self.status = "Private runtime ready".into();
+                if std::mem::take(&mut self.preparing) {
+                    let min = if self.index % 2 == 1 { 5200 } else { 4200 };
+                    if self.info["ready"][self.index].as_bool() != Some(true) {
+                        self.status = "Model verification failed. Retry installation.".into();
+                    } else if self.info["free"].as_u64().is_some_and(|v| v >= min) {
+                        self.run("generate", None);
+                    } else {
+                        self.status =
+                            "Setup complete. Refresh VRAM when other GPU work finishes.".into();
+                    }
+                }
             }
             Update::Done(t) => {
                 self.status = t;
                 if op == "runtime" {
                     self.run("dependencies", None);
+                } else if op == "dependencies" && self.preparing {
+                    self.run("install", None);
                 } else {
                     self.run("inspect", None);
                 }
@@ -308,7 +356,16 @@ impl Studio {
             Update::Media(media) => {
                 self.tex = None;
                 self.result = None;
-                if op == "reference" {
+                if op == "keyframe" {
+                    if media.size == [512, 512]
+                        && media.count == 1
+                        && media.blob.starts_with(b"\x89PNG")
+                    {
+                        self.run("generate", Some(media.blob));
+                    } else {
+                        self.status = "Invalid starting image".into();
+                    }
+                } else if op == "reference" {
                     self.reference = Some(media);
                     self.status = "Reference loaded locally".into()
                 } else {
@@ -385,6 +442,7 @@ impl Studio {
         let prev = self.index;
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().interact_size.y = 36.;
                 let mut mode = self.index % 2;
                 let (track, _) = ui.allocate_exact_size(vec2(158., 36.), Sense::hover());
                 segments(
@@ -429,7 +487,7 @@ impl Studio {
             .sum();
         let ready = self.info["ready"][i].as_bool() == Some(true);
         let free = self.info["free"].as_u64();
-        let needed = if video { 6000 } else { 4200 };
+        let needed = if video { 5200 } else { 4200 };
         let dims = if video {
             "384 × 256 · 8 frames"
         } else {
@@ -477,10 +535,32 @@ impl Studio {
                 c.dim,
             ));
         }
+        if video && free.is_some_and(|v| (5200..6000).contains(&v)) {
+            ui.label("Low VRAM · Slower layer streaming from CPU");
+        }
+        if !self.status.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                if busy {
+                    ui.spinner();
+                }
+                ui.label(text(
+                    &self.status,
+                    14.,
+                    if self.setup_retry { c.down } else { c.accent },
+                ));
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             if !installed {
                 if ui
-                    .add_enabled(!busy, Button::new("Set up runtime"))
+                    .add_enabled(
+                        !busy,
+                        Button::new(if self.setup_retry {
+                            "Retry setup"
+                        } else {
+                            "Set up runtime"
+                        }),
+                    )
                     .clicked()
                 {
                     self.confirm = Some("runtime");
@@ -506,18 +586,33 @@ impl Studio {
             if self
                 .job
                 .as_ref()
-                .is_some_and(|j| j.op != "remove" && j.op != "inspect")
+                .is_some_and(|j| j.op != "remove" && (self.preparing || j.op != "inspect"))
                 && ui.button("Cancel").clicked()
             {
+                self.setup_retry = self
+                    .job
+                    .as_ref()
+                    .is_some_and(|j| matches!(j.op, "runtime" | "dependencies"));
                 self.job = None;
-                self.status = "Cancelled".into();
+                self.preparing = false;
+                self.status = if self.setup_retry {
+                    "Setup cancelled. Retry reuses verified files."
+                } else {
+                    "Cancelled"
+                }
+                .into();
             }
         });
         if let Some(action) = self.confirm {
-            ui.label(match action{"runtime"=>"Download the private runtime from Python.org, PyPI and PyTorch? No changes to PATH.","remove" if i==0=>"Removing the shared base also disables both motion adapters.","remove"=>"Remove the selected model files?",_=>"Review Model files and the license terms before downloading from Hugging Face. No prompts or images are sent."});
+            ui.label(match action{"prepare"=>"Set up missing runtime packages and selected model files, then generate locally? Review the sizes and licenses above. Downloads from Python.org, PyPI, PyTorch and Hugging Face receive no prompt or image.","runtime"=>"Download the private runtime from Python.org, PyPI and PyTorch? No changes to PATH.","remove" if i==0=>"Removing the shared base also disables both motion adapters.","remove"=>"Remove the selected model files?",_=>"Review Model files and the license terms before downloading from Hugging Face. No prompts or images are sent."});
             ui.horizontal(|ui| {
                 if ui.button("Confirm").clicked() {
-                    self.run(action, None);
+                    if action == "prepare" {
+                        self.preparing = true;
+                        self.run(if installed { "install" } else { "runtime" }, None);
+                    } else {
+                        self.run(action, None);
+                    }
                 }
                 if ui.button("Back").clicked() {
                     self.confirm = None;
@@ -525,11 +620,23 @@ impl Studio {
             });
         }
         ui.add_space(4.);
+        let busy = self.busy();
         let frame = Frame::new()
             .inner_margin(16)
             .corner_radius(24)
-            .fill(c.soft.gamma_multiply(0.85))
-            .stroke(Stroke::new(1.0_f32, c.edge));
+            .fill(if self.private {
+                c.soft.lerp_to_gamma(c.iris, 0.10)
+            } else {
+                c.soft
+            })
+            .stroke(Stroke::new(
+                1.0_f32,
+                if self.private {
+                    c.iris.gamma_multiply(0.65)
+                } else {
+                    c.edge
+                },
+            ));
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add_enabled(
@@ -569,14 +676,17 @@ impl Studio {
                     self.clear(&ctx);
                 }
                 let can = !busy
-                    && ready
-                    && free.is_some_and(|v| v >= needed)
+                    && (!ready || free.is_some_and(|v| v >= needed))
                     && !self.prompt.trim().is_empty();
                 if ui
                     .add_enabled(
                         can,
                         Button::new(text(
-                            "Generate",
+                            if ready {
+                                "Generate"
+                            } else {
+                                "Set up and generate"
+                            },
                             14.,
                             if can { Color32::BLACK } else { c.dim },
                         ))
@@ -584,7 +694,11 @@ impl Studio {
                     )
                     .clicked()
                 {
-                    self.run("generate", None);
+                    if ready {
+                        self.run("generate", None);
+                    } else {
+                        self.confirm = Some("prepare");
+                    }
                 }
                 if let Some(pic) = &self.result
                     && ui.add_enabled(!busy, Button::new("Export")).clicked()
@@ -605,12 +719,11 @@ impl Studio {
         });
         if video {
             ui.label(text(
-                "A reference guides motion using repeated frames. The starting frame can change.",
+                "Without a reference, Studio generates a starting image first. Motion can change the first frame.",
                 13.,
                 c.dim,
             ));
         }
-        ui.label(text(&self.status, 14., c.accent));
         self.preview(ui);
     }
 }
@@ -644,6 +757,142 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "Requires explicit disposable profile and cached packages"]
+    fn setup_from_studio() {
+        let profile = PathBuf::from(std::env::var_os("EMANCIPATED_TEST_MEDIA").unwrap());
+        assert_eq!(profile, runtime());
+        assert!(!ready_runtime());
+        let ctx = Context::default();
+        setup(&ctx);
+        let mut st = Studio::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+        let frame = |st: &mut Studio, events: Vec<egui::Event>| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(rect(0., 0., 940., 760.)),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| st.ui(ui, palette(false), 0));
+                },
+            )
+        };
+        for label in ["Set up runtime", "Confirm"] {
+            for _ in 0..3 {
+                frame(&mut st, vec![]);
+            }
+            let pos = frame(&mut st, vec![])
+                .shapes
+                .into_iter()
+                .find_map(|shape| match shape.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() / 2.)
+                    }
+                    _ => None,
+                })
+                .expect("setup button visible");
+            for pressed in [false, true, false] {
+                frame(
+                    &mut st,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        }
+        assert_eq!(st.job.as_ref().unwrap().op, "runtime");
+        if std::env::var_os("EMANCIPATED_BOOTSTRAP_ONLY").is_some() {
+            loop {
+                match st
+                    .job
+                    .as_ref()
+                    .unwrap()
+                    .rx
+                    .recv_timeout(Duration::from_secs(100))
+                    .unwrap()
+                {
+                    Update::Status(t) => println!("{t}"),
+                    Update::Done(t) => {
+                        println!("{t}");
+                        break;
+                    }
+                    Update::Error(t) => panic!("{t}"),
+                    _ => panic!("unexpected response"),
+                }
+            }
+            assert!(interpreter().is_file());
+            return;
+        }
+        let manifest: Value =
+            serde_json::from_slice(include_bytes!("../studio/runtime.json")).unwrap();
+        for pkg in manifest.as_array().unwrap() {
+            assert!(
+                profile
+                    .join("python")
+                    .join(format!("verified-{}", pkg["sha256"].as_str().unwrap()))
+                    .is_file()
+            );
+        }
+        let start = std::time::Instant::now();
+        while st.busy() && start.elapsed() < Duration::from_secs(90) {
+            let before = st.status.clone();
+            frame(&mut st, vec![]);
+            if st.status != before {
+                println!("{}", st.status);
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert!(
+            ready_runtime() && !st.busy() && st.info["ready"].is_array(),
+            "{}",
+            st.status
+        );
+    }
+    #[test]
+    #[ignore = "Explicit offline GPU test. Requires an idle machine, installed starter models and a resource monitor."]
+    fn local_video_from_prompt() {
+        assert_eq!(
+            std::env::var("EMANCIPATED_TEST_VIDEO").as_deref(),
+            Ok("synthetic")
+        );
+        let ctx = Context::default();
+        let mut st = Studio::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+        let wait = |st: &mut Studio| {
+            let start = std::time::Instant::now();
+            while st.busy() && start.elapsed() < Duration::from_secs(120) {
+                let before = st.status.clone();
+                st.poll(&ctx);
+                if before != st.status {
+                    println!("{}", st.status);
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            assert!(!st.busy());
+        };
+        wait(&mut st);
+        assert!(
+            st.private
+                && st.info["free"].as_u64().unwrap_or(0) >= 5350
+                && st.info["ready"][1] == true
+        );
+        st.index = 1;
+        st.prompt="Colorful cartoon landscape of a yellow sailboat moving on a deep blue lake, green hills and a bright blue sky, wide angle, watercolor painting".into();
+        st.run("generate", None);
+        assert_eq!(st.job.as_ref().unwrap().op, "keyframe");
+        wait(&mut st);
+        let pic = st.result.as_ref().expect("no checked clip");
+        assert!(pic.blob.starts_with(b"GIF") && pic.size == [384, 256] && pic.count == 8);
+        assert!(st.reference.is_none());
+        st.clear(&ctx);
+        assert!(st.prompt.is_empty() && st.result.is_none() && st.reference.is_none());
+    }
     #[test]
     fn bounded_ipc() {
         let (tx, _) = mpsc::sync_channel(1);

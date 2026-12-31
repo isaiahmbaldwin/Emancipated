@@ -1,35 +1,14 @@
-//! An original swept-wing bird on a 24-unit grid, shared by the UI and Windows icon.
+//! Lucide bird, v0.468.0. See fonts/lucide-LICENSE.txt.
 use eframe::egui::*;
-
-const OUTLINE: &[(f32, f32)] = &[
-    (2., 5.),
-    (6., 5.6),
-    (9., 6.6),
-    (13., 9.),
-    (15., 7.2),
-    (16.5, 6.5),
-    (18., 6.5),
-    (19.5, 7.2),
-    (20.5, 8.6),
-    (23., 9.5),
-    (20., 10.8),
-    (18.8, 13.5),
-    (17., 15.5),
-    (14.5, 16.7),
-    (11., 17.2),
-    (3., 21.),
-    (6.8, 15.4),
-    (2., 14.),
-    (7.6, 12.7),
-    (5., 10.),
-    (2., 5.),
-];
 pub fn mark(p: &Painter, at: Pos2, size: f32, color: Color32) {
-    let points = OUTLINE
-        .iter()
-        .map(|&(x, y)| at + vec2(x - 12., y - 12.) * (size / 24.))
-        .collect();
-    p.add(Shape::closed_line(points, Stroke::new(size / 12., color)));
+    super::ink_text(
+        p,
+        at,
+        Align2::CENTER_CENTER,
+        '\u{e3c8}',
+        FontId::new(size, FontFamily::Name("icons".into())),
+        color,
+    );
 }
 pub fn icon() -> IconData {
     const N: u32 = 64;
@@ -39,15 +18,32 @@ pub fn icon() -> IconData {
             let point = pos2(x as f32 + 0.5, y as f32 + 0.5);
             let d = (point - point.clamp(pos2(15., 15.), pos2(49., 49.))).length();
             let v = (point - pos2(32., 32.)) / 2.25 + vec2(12., 12.);
-            let distance = OUTLINE
-                .windows(2)
-                .map(|line| {
-                    let a = vec2(line[0].0, line[0].1);
-                    let ab = vec2(line[1].0, line[1].1) - a;
-                    let av = v - a;
-                    (av - ab * (av.dot(ab) / ab.length_sq()).clamp(0., 1.)).length()
-                })
-                .fold(f32::INFINITY, f32::min);
+            // Distance to the licensed bird's lines and circular arcs.
+            let line = |x, y, z, w| {
+                let a = vec2(x, y);
+                let ab = vec2(z, w) - a;
+                let av = v - a;
+                (av - ab * (av.dot(ab) / ab.length_sq()).clamp(0., 1.)).length()
+            };
+            let mut distance = line(3.4, 18., 12., 18.)
+                .min(line(20., 10., 20., 7.))
+                .min(line(12.72, 4.7, 2., 20.))
+                .min(line(20., 7., 22., 7.5))
+                .min(line(22., 7.5, 20., 8.))
+                .min(line(10., 18., 10., 21.))
+                .min(line(14., 17.75, 14., 21.))
+                .min((v - vec2(16., 7.)).length());
+            for (center, radius, start, end) in [
+                (vec2(12., 10.), 8., 0., 90.),
+                (vec2(16., 7.), 4., -145., 0.),
+                (vec2(7., 12.), 6., -50., 90.),
+            ] {
+                let delta = v - center;
+                let angle = delta.angle().to_degrees();
+                if (start..=end).contains(&angle) {
+                    distance = distance.min((delta.length() - radius).abs());
+                }
+            }
             let ink = ((1.38 - distance) * 2.25).clamp(0., 1.);
             for (bg, fg) in [(255., 21.), (122., 18.), (26., 23.)] {
                 rgba.push((bg + (fg - bg) * ink) as u8);
@@ -81,4 +77,47 @@ pub fn use_window_icon(hwnd: isize, previous: isize) -> Option<isize> {
     // A resize can cause another layout pass before winit handles the icon change.
     let icon = small(hwnd);
     (icon != 0 && icon != previous).then(|| set_large(hwnd, icon))
+}
+
+// A Win32 region clips the actual frameless window, including its backing surface.
+use windows_sys::Win32::Graphics::Gdi::{
+    CombineRgn, CreateEllipticRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn,
+};
+pub fn clip(hwnd: isize, size: [i32; 2], scale: f32) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let [w, h] = size;
+    let d = (38. * scale).round() as i32;
+    let bar = (44. * scale).round() as i32;
+    if h < d + bar + 2 || w < bar {
+        return false;
+    }
+    unsafe {
+        let shape = CreateRoundRectRgn(0, h - bar, w + 1, h + 1, bar, bar);
+        if shape.is_null() {
+            return false;
+        }
+        let disk = CreateEllipticRgn((w - d) / 2, 0, (w - d) / 2 + d, d);
+        if disk.is_null() {
+            DeleteObject(shape);
+            return false;
+        }
+        let combined = CombineRgn(shape, shape, disk, RGN_OR);
+        DeleteObject(disk);
+        if combined == 0 {
+            DeleteObject(shape);
+            return false;
+        }
+        if SetWindowRgn(hwnd as _, shape, 1) == 0 {
+            DeleteObject(shape);
+            return false;
+        }
+        true
+    }
+}
+pub fn unclip(hwnd: isize) {
+    unsafe {
+        SetWindowRgn(hwnd as _, std::ptr::null_mut(), 1);
+    }
 }

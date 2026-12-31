@@ -77,6 +77,7 @@ class StudioTest(unittest.TestCase):
                         self.assertEqual(args['prompt'], 'a tree')
                         if i in studio.MOTION:
                             self.assertEqual(args['num_inference_steps'], studio.MOTION[i])
+                            self.assertEqual(args['guidance_scale'], 3.)
                             if ref:
                                 self.assertEqual(args['video'], [[ref] * 8])
                             else:

@@ -326,3 +326,69 @@ mod tests {
         }
     }
 }
+
+// Independent stdio endpoint. No profile, desktop, agent, runtime or network.
+fn catalog_reply(request: Value) -> Option<Value> {
+    let id = request.get("id")?;
+    if !(id.is_string() || id.is_number()) {
+        return None;
+    }
+    let method = request["method"].as_str()?;
+    let params = &request["params"];
+    let error = |code| {
+        Some(
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":"Unsupported catalog request"}}),
+        )
+    };
+    if request["jsonrpc"] != "2.0" {
+        return error(-32600);
+    }
+    let result = match method {
+        "initialize" => {
+            json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"emancipated-catalog","version":env!("CARGO_PKG_VERSION")}})
+        }
+        "ping" => json!({}),
+        "tools/list" => {
+            json!({"tools":[{"name":"catalog_info","description":"Public built-in model names only. Does not inspect installation.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}]})
+        }
+        "tools/call" => {
+            if params["name"] != "catalog_info"
+                || params.get("arguments").is_some_and(|v| v != &json!({}))
+            {
+                return error(-32602);
+            }
+            let names = MODELS.iter().map(|m| m.name).collect::<Vec<_>>().join(", ");
+            json!({"content":[{"type":"text","text":names}]})
+        }
+        _ => return error(-32601),
+    };
+    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+pub fn serve_catalog() {
+    use std::io::Read;
+    let mut input = stdin().lock();
+    let mut out = stdout().lock();
+    loop {
+        let mut line = Vec::new();
+        match input.by_ref().take(16385).read_until(b'\n', &mut line) {
+            Ok(1..=16384) => {}
+            _ => break,
+        }
+        if let Some(response) = serde_json::from_slice(&line).ok().and_then(catalog_reply)
+            && (writeln!(out, "{response}").is_err() || out.flush().is_err())
+        {
+            break;
+        }
+    }
+}
+#[test]
+fn catalog_is_static_only() {
+    let call = |name: &str, args: Value| {
+        catalog_reply(json!({"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"name":name,"arguments":args}})).unwrap()
+    };
+    for name in ["screen", "act", "freebird", "ask", "shell"] {
+        assert!(call(name, json!({}))["error"].is_object());
+    }
+    assert!(call("catalog_info", json!({"auto":true}))["error"].is_object());
+    assert!(call("catalog_info", json!({}))["result"]["content"][0]["text"].is_string());
+}

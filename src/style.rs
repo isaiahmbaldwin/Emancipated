@@ -6,12 +6,12 @@ use windows_sys::Win32::Graphics::Dwm::{
 // Older versions of Windows can ignore the optional caption colors.
 pub fn caption(handle: isize, c: Palette) {
     use windows_sys::Win32::UI::Controls::{
-        SetWindowThemeAttribute, WTA_NONCLIENT, WTA_OPTIONS, WTNCA_NODRAWICON,
+        SetWindowThemeAttribute, WTA_NONCLIENT, WTA_OPTIONS, WTNCA_NODRAWCAPTION, WTNCA_NODRAWICON,
     };
-    // Suppress only the caption duplicate. Preserve the app and taskbar icons.
+    // Keep the native drag surface and caption buttons. Preserve the app and taskbar icons.
     let opts = WTA_OPTIONS {
-        dwFlags: WTNCA_NODRAWICON,
-        dwMask: WTNCA_NODRAWICON,
+        dwFlags: WTNCA_NODRAWICON | WTNCA_NODRAWCAPTION,
+        dwMask: WTNCA_NODRAWICON | WTNCA_NODRAWCAPTION,
     };
     unsafe {
         SetWindowThemeAttribute(
@@ -22,7 +22,7 @@ pub fn caption(handle: isize, c: Palette) {
         );
     }
     for (attr, color) in [
-        (DWMWA_CAPTION_COLOR, c.page.lerp_to_gamma(c.card, 0.54)),
+        (DWMWA_CAPTION_COLOR, c.page.lerp_to_gamma(c.card, 0.88)),
         (DWMWA_TEXT_COLOR, c.dim),
         (DWMWA_BORDER_COLOR, c.edge),
     ] {

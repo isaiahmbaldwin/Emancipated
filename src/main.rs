@@ -59,6 +59,7 @@ enum Pick {
 }
 // Freebird turns the window into a small bar above the other apps.
 struct Free {
+    proposal: Option<&'static str>,
     session: freebird::Session,
     status: String,
     asking: bool,
@@ -66,11 +67,12 @@ struct Free {
     // The window to go back to: its place, and whether it was maximized.
     old: Option<(Rect, bool)>,
     previous_size: Vec2,
+    region: Option<[i32; 2]>,
     original_big: Option<isize>,
     original_small: isize,
     draft: String,
 }
-const BAR: Vec2 = vec2(548., 88.);
+const BAR: Vec2 = vec2(354., 88.);
 const SMALLEST: Vec2 = vec2(810., 600.);
 fn hints(ctx: &Context) -> bool {
     ctx.input(|i| i.focused && i.modifiers.alt && !i.modifiers.ctrl)
@@ -109,6 +111,7 @@ struct App {
     notebook_editor: agent_notes::Editor,
     settings_tab: usize,
     reader: reader::Reader,
+    voice_start: bool,
     dict_edit: String,
     example_edit: String,
     studio: Option<studio::Studio>,
@@ -252,6 +255,7 @@ impl App {
             notebook_editor: Default::default(),
             settings_tab: 0,
             reader: Default::default(),
+            voice_start: false,
             dict_edit: data.vocabulary.clone(),
             example_edit: data.examples.clone(),
             preparing: None,
@@ -317,7 +321,7 @@ impl App {
     // Palette for the active mode: orange normally, purple (iris) in incognito.
     fn pal(&self) -> Palette {
         let mut c = palette(self.data.light);
-        if self.private.is_some() {
+        if self.private.is_some() || self.studio.as_ref().is_some_and(|st| st.private) {
             c.accent = c.iris;
             c.pick = c.iris_pick;
         }
@@ -864,11 +868,50 @@ impl App {
             self.notice = "Voice files are missing. Reinstall the app.".into();
         } else if self.catalog.speech_ready() {
             self.notice.clear();
-            self.mic = Some(self.speech(ctx, Mode::Dictate));
+            self.mic = Some(self.speech(
+                ctx,
+                if self.free.is_some() {
+                    Mode::Freebird
+                } else {
+                    Mode::Dictate
+                },
+            ));
         } else if self.private.is_some() || self.free.is_some() {
             self.notice = "Set up calls from a regular chat first.".into();
         } else {
             self.dialog = Some(Dialog::Voice);
+        }
+    }
+    fn spoken_task(&mut self, t: String) {
+        let words = t.trim().trim_end_matches(['.', '!']).to_ascii_lowercase();
+        if matches!(words.as_str(), "stop" | "cancel" | "stop it") {
+            self.stop_voice();
+            self.tell_freebird("stop");
+            return;
+        }
+        let corrected = voice::correct(&t, &self.data.vocabulary, false);
+        if let Some(name) = voice::app_proposal(&t, self.data.brave_alias)
+            && let Some(f) = self.free.as_mut().filter(|f| !f.busy && !f.asking)
+        {
+            self.mic = None;
+            f.proposal = Some(name);
+            f.status = "Review".into();
+        } else if corrected != t
+            || words
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| matches!(w, "open" | "launch" | "start" | "brace" | "brave"))
+        {
+            self.mic = None;
+            if !self.input.is_empty() {
+                self.input.push(' ');
+            }
+            self.input.push_str(&corrected);
+            self.focus = true;
+            if let Some(f) = self.free.as_mut() {
+                f.status = "Review text".into();
+            }
+        } else {
+            self.tell_freebird(&t);
         }
     }
     // Speech for the message box, or for Freebird, which works on it in order.
@@ -876,25 +919,7 @@ impl App {
         while let Some(e) = self.mic.as_ref().and_then(|v| v.events.try_recv().ok()) {
             match e {
                 voice::Event::Heard(t) if self.free.is_some() => {
-                    let corrected = voice::correct(&t, &self.data.vocabulary, false);
-                    if corrected == t
-                        || matches!(
-                            t.trim().to_ascii_lowercase().as_str(),
-                            "stop" | "cancel" | "stop it"
-                        )
-                    {
-                        self.tell_freebird(&t);
-                    } else {
-                        self.mic = None;
-                        if !self.input.is_empty() {
-                            self.input.push(' ');
-                        }
-                        self.input.push_str(&corrected);
-                        self.focus = true;
-                        if let Some(f) = self.free.as_mut() {
-                            f.status = "Review spelling".into();
-                        }
-                    }
+                    self.spoken_task(t);
                 }
                 voice::Event::Heard(t) => {
                     if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
@@ -1227,122 +1252,6 @@ impl App {
             None => CLOUD[i.min(CLOUD.len() - 1)].name.into(),
         }
     }
-    fn menu_strip(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        let c = self.pal();
-        let private = self.private.is_some() || self.studio.as_ref().is_some_and(|st| st.private);
-        let chat = self.studio.is_none();
-        let ready = !self.busy || self.streaming();
-        let enter =
-            self.dialog.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F10));
-        ui.spacing_mut().button_padding = vec2(9., 4.);
-        ui.spacing_mut().item_spacing.x = 9.;
-        ui.style_mut()
-            .text_styles
-            .insert(TextStyle::Button, FontId::proportional(13.));
-        let item = |ui: &mut Ui, name: &str, enabled: bool| {
-            let label = if hints(&ctx) {
-                name
-            } else {
-                name.split("    ").next().unwrap_or(name)
-            };
-            let clicked = ui.add_enabled(enabled, Button::new(label)).clicked();
-            if clicked {
-                ui.close();
-            }
-            clicked
-        };
-        MenuBar::new().ui(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 9.;
-            let file = ui.menu_button("File", |ui| {
-                if item(
-                    ui,
-                    "New chat    Ctrl+N",
-                    ready && !self.studio.as_ref().is_some_and(|st| st.busy()),
-                ) {
-                    self.switch(&ctx, self.private.is_some(), None);
-                }
-                if item(ui, "Studio    Ctrl+Shift+S", chat && ready) {
-                    self.open_studio();
-                }
-                if item(ui, "Freebird    Alt+B", chat && !private && !self.busy) {
-                    self.open_freebird(&ctx);
-                }
-                ui.separator();
-                if item(ui, "Settings    Ctrl+,", true) {
-                    self.dialog = Some(Dialog::Settings);
-                }
-            });
-            if enter {
-                file.response.request_focus();
-            }
-            ui.menu_button("Edit", |ui| {
-                if item(ui, "Copy draft", chat && !private && !self.input.is_empty()) {
-                    ctx.copy_text(self.input.clone());
-                }
-                let reply = self
-                    .chat()
-                    .and_then(|a| a.turns.last())
-                    .filter(|t| !t.answer.is_empty());
-                if item(ui, "Copy last reply", chat && !private && reply.is_some())
-                    && let Some(t) = reply
-                {
-                    ctx.copy_text(t.answer.clone());
-                }
-                if item(ui, "Focus message", chat) {
-                    self.focus = true;
-                }
-                if item(ui, "Clear draft", chat && !self.input.is_empty()) {
-                    self.reset_input(&ctx);
-                }
-            });
-            ui.menu_button("View", |ui| {
-                if item(
-                    ui,
-                    if self.collapsed {
-                        "Show sidebar"
-                    } else {
-                        "Collapse sidebar"
-                    },
-                    true,
-                ) {
-                    self.collapsed = !self.collapsed;
-                }
-                if item(ui, "Appearance", true) {
-                    self.settings_tab = 0;
-                    self.dialog = Some(Dialog::Settings);
-                }
-                if item(ui, "Help", true) {
-                    self.settings_tab = 5;
-                    self.dialog = Some(Dialog::Settings);
-                }
-            });
-            ui.menu_button("Window", |ui| {
-                let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                if item(ui, "Minimize", true) {
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                }
-                if item(ui, if maximized { "Restore" } else { "Maximize" }, true) {
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                }
-            });
-            let drag = ui.allocate_response(ui.available_size(), Sense::click_and_drag());
-            if drag.drag_started() {
-                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-            }
-            if drag.double_clicked() {
-                ctx.send_viewport_cmd(ViewportCommand::Maximized(
-                    !ctx.input(|i| i.viewport().maximized.unwrap_or(false)),
-                ));
-            }
-        });
-        ui.painter().hline(
-            ui.max_rect().x_range(),
-            ui.max_rect().bottom(),
-            Stroke::new(1.0_f32, c.edge.gamma_multiply(0.32)),
-        );
-    }
-
     fn open_freebird(&mut self, _ctx: &Context) {
         if self.studio.is_some() || self.free.is_some() {
             return;
@@ -1357,6 +1266,7 @@ impl App {
         }
         self.find_clouds();
         self.inner = false;
+        self.voice_start = false;
         self.dialog = Some(Dialog::Freebird);
     }
     fn begin_freebird(&mut self, ctx: &Context) {
@@ -1401,6 +1311,7 @@ impl App {
             )
         });
         self.free = Some(Free {
+            proposal: None,
             session,
             status: String::new(),
             asking: false,
@@ -1408,9 +1319,13 @@ impl App {
             old,
             draft,
             previous_size: ctx.content_rect().size(),
+            region: None,
             original_big: None,
             original_small: bird::small(self.owner),
         });
+        if std::mem::take(&mut self.voice_start) {
+            self.toggle_mic(ctx);
+        }
         self.focus = true;
         for c in [
             ViewportCommand::Maximized(false),
@@ -1434,13 +1349,16 @@ impl App {
         self.input.zeroize();
         ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(Id::new("free-input")));
         self.notice.clear();
+        if free.region.is_some() {
+            bird::unclip(self.owner);
+        }
         if let Some(original) = free.original_big {
             bird::set_large(self.owner, original);
         }
         self.input = free.draft;
         self.focus = true;
         for c in [
-            ViewportCommand::Title("Emancipated".into()),
+            ViewportCommand::Title(" ".into()),
             ViewportCommand::Icon(Some(Arc::new(app_icon()))),
             ViewportCommand::WindowLevel(WindowLevel::Normal),
             ViewportCommand::Decorations(true),
@@ -1460,8 +1378,11 @@ impl App {
             return;
         };
         let word = task.trim_end_matches(['.', '!']).to_lowercase();
-        if free.busy && ["stop", "cancel", "stop it"].contains(&word.as_str()) {
-            free.session.stop();
+        if ["stop", "cancel", "stop it"].contains(&word.as_str()) {
+            free.proposal = None;
+            if free.busy {
+                free.session.stop();
+            }
             return;
         }
         free.session.tell(task, free.busy);
@@ -1506,13 +1427,29 @@ impl App {
         let ctx = ui.ctx().clone();
         let r = ui.max_rect();
         let p = ui.painter().clone();
-        let free = self.free.as_ref().unwrap();
-        let (busy, asking) = (free.busy, free.asking);
         let name = self.brain_name(self.data.brain);
+        let free = self.free.as_mut().unwrap();
+        let scale = ctx.pixels_per_point();
+        let pixels = [
+            (r.width() * scale).round() as i32,
+            (r.height() * scale).round() as i32,
+        ];
+        if free.region != Some(pixels) && r.height() < 150. && bird::clip(self.owner, pixels, scale)
+        {
+            free.region = Some(pixels);
+        }
+
+        let (busy, asking) = (free.busy, free.asking);
+        let proposal = free.proposal;
         let local = self.data.brain >= LOCAL;
         let tint = if local { c.accent } else { c.iris };
+        let mic = self.mic.is_some();
         let status = if asking {
-            "Approval needed"
+            "Approval"
+        } else if mic && busy {
+            "Mic on · Busy"
+        } else if mic {
+            "Listening"
         } else if !free.status.is_empty() {
             &free.status
         } else if busy {
@@ -1520,85 +1457,92 @@ impl App {
         } else {
             "Ready"
         };
-        let top = r.top() + 21.;
-        let y = r.bottom() - 26.;
-        p.rect_filled(r.shrink(1.), 19, c.card.gamma_multiply(0.88));
-        p.rect_filled(r.shrink(1.), 19, tint.gamma_multiply(0.035));
-        p.rect_stroke(
-            r.shrink(1.),
-            19,
-            Stroke::new(1.0_f32, c.edge.gamma_multiply(0.76)),
-            StrokeKind::Inside,
-        );
-        let close = mouse(
-            ui,
-            "free-exit",
-            rect(r.right() - 39., r.top() + 3., 36., 36.),
-        )
-        .on_hover_text("End session and return to chat");
+        let y = r.bottom() - 22.;
+        let bar = rect(r.left(), y - 22., r.width(), 44.);
+        p.rect_filled(bar, 22, c.card);
+        p.rect_stroke(bar, 22, Stroke::new(1.0_f32, c.edge), StrokeKind::Inside);
+        let close = mouse(ui, "free-exit", rect(r.right() - 36., y - 16., 32., 32.))
+            .on_hover_text("Close Freebird and return to chat");
         close.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "End Freebird session"));
-        round_action(&p, &close, Glyph::Close, false, c);
-        let brain = mouse(
-            ui,
-            "free-brain",
-            rect(r.left() + 6., r.top() + 3., 108., 36.),
-        )
-        .on_hover_text(format!("{name} · End session and choose a model"));
-        brain.widget_info(|| {
-            WidgetInfo::labeled(WidgetType::Button, true, "End session and change model")
-        });
-        if brain.hovered() || brain.has_focus() {
-            p.rect_filled(brain.rect, 16, c.fill);
+        if close.hovered() || close.has_focus() {
+            p.circle_filled(close.rect.center(), 14., c.fill);
         }
-        bird::mark(&p, pos2(r.left() + 24., top), 23., tint);
-        p.text(
-            pos2(r.left() + 41., top - 1.),
-            Align2::LEFT_CENTER,
-            "Freebird",
-            ui_font(14.),
-            c.ink,
+        glyph(
+            &p,
+            close.rect.center(),
+            Glyph::Close,
+            if close.has_focus() { tint } else { c.dim },
         );
-        let grip = ui
+        let center = pos2(r.center().x, r.top() + 19.);
+        let provider = if local { "Local" } else { "Cloud" };
+        let brain = ui
             .interact(
-                rect(r.left() + 116., r.top(), r.width() - 158., 40.),
-                ui.id().with("grip"),
-                Sense::drag(),
+                Rect::from_center_size(center, vec2(38., 38.)),
+                ui.id().with("free-brain"),
+                Sense::click_and_drag(),
             )
-            .on_hover_cursor(CursorIcon::Grab);
-        if grip.drag_started() {
+            .on_hover_cursor(CursorIcon::Grab)
+            .on_hover_text(format!(
+                "Freebird · {provider} · {name} · Drag to move or click to end and change model"
+            ));
+        brain.widget_info(|| {
+            WidgetInfo::labeled(
+                WidgetType::Button,
+                true,
+                "Freebird · End session and change model",
+            )
+        });
+        if brain.drag_started() {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
-        let mic = self.mic.is_some();
-        let label = format!(
-            "{} · {} · {}",
-            if local { "Local" } else { "Cloud" },
-            brief(&name, 18),
-            if mic { "Mic on" } else { "Mic off" }
-        );
-        p.with_clip_rect(rect(r.left() + 117., r.top(), 214., 40.))
-            .text(
-                pos2(r.left() + 118., top - 1.),
-                Align2::LEFT_CENTER,
-                label,
-                FontId::proportional(13.),
-                if mic { c.accent } else { c.dim },
-            );
-        let state = rect(r.left() + 335., top - 13., r.width() - 382., 26.);
-        p.rect_filled(state, 13, tint.gamma_multiply(0.12));
+        p.circle_filled(center, 19., c.card);
         p.circle_filled(
-            state.left_center() + vec2(12., 0.),
-            3.,
-            if busy || mic { tint } else { c.dim },
+            center,
+            18.,
+            tint.gamma_multiply(if brain.hovered() || mic { 0.18 } else { 0.07 }),
         );
-        p.with_clip_rect(state.shrink2(vec2(6., 0.))).text(
-            state.left_center() + vec2(22., -1.),
-            Align2::LEFT_CENTER,
-            brief(status, 21),
-            ui_font(12.),
-            tint,
+        p.circle_stroke(
+            center,
+            18.,
+            Stroke::new(
+                1.0_f32,
+                if mic || brain.has_focus() {
+                    tint
+                } else {
+                    c.edge
+                },
+            ),
         );
+        bird::mark(&p, center, 24., tint);
+        if !asking && proposal.is_none() {
+            let area = rect(r.left() + 7., y - 16., 72., 32.);
+            let state = if mic {
+                "Mic on"
+            } else if busy {
+                "Working"
+            } else if free.status.is_empty() && !local {
+                "Cloud"
+            } else {
+                status
+            };
+            p.circle_filled(
+                area.left_center() + vec2(8., 0.),
+                3.,
+                if mic { c.down } else { tint },
+            );
+            ink_text(
+                &p.with_clip_rect(area),
+                area.left_center() + vec2(16., 0.),
+                Align2::LEFT_CENTER,
+                brief(state, 8),
+                ui_font(12.),
+                c.ink,
+            );
+            ui.interact(area, ui.id().with("state"), Sense::hover())
+                .on_hover_text(format!("{provider} · {name} · {status}"));
+        }
         let escape = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        if close.clicked() || brain.clicked() || escape && !busy && !mic {
+        if close.clicked() || brain.clicked() || escape && !busy && !mic && proposal.is_none() {
             self.end_freebird(&ctx);
             if brain.clicked() {
                 self.open_freebird(&ctx);
@@ -1629,7 +1573,7 @@ impl App {
         let stop = busy
             && button(
                 "free-stop",
-                rect(r.right() - 75., y - 17., 64., 34.),
+                rect(r.right() - 98., y - 16., 59., 32.),
                 "Stop",
                 c.down,
                 if self.data.light {
@@ -1646,6 +1590,9 @@ impl App {
         if stop || escape {
             self.stop_voice();
             let f = self.free.as_mut().unwrap();
+            if f.proposal.take().is_some() {
+                f.status.clear();
+            }
             if busy {
                 f.session.stop();
                 if asking {
@@ -1661,11 +1608,11 @@ impl App {
             p.text(
                 pos2(r.left() + 18., y),
                 Align2::LEFT_CENTER,
-                "Review the action below",
+                "Review",
                 ui_font(14.),
                 c.ink,
             );
-            for (x, label, value) in [(151., "Deny", Approval::No), (227., "Allow", Approval::Yes)]
+            for (x, label, value) in [(171., "Deny", Approval::No), (244., "Allow", Approval::Yes)]
             {
                 if button(
                     label,
@@ -1683,14 +1630,62 @@ impl App {
             }
             return;
         }
+        if let Some(app) = proposal {
+            p.text(
+                pos2(r.left() + 18., y),
+                Align2::LEFT_CENTER,
+                format!("Open {app} locally?"),
+                ui_font(14.),
+                c.ink,
+            );
+            let cancel = button(
+                "dismiss",
+                rect(r.right() - 181., y - 16., 70., 32.),
+                "Cancel",
+                c.fill,
+                c.ink,
+                "Cancel launch",
+            );
+            let launch = button(
+                "launch",
+                rect(r.right() - 107., y - 16., 66., 32.),
+                "Open",
+                c.fill,
+                c.ink,
+                "Confirm local launch",
+            );
+            if cancel || launch {
+                let f = self.free.as_mut().unwrap();
+                f.proposal = None;
+                f.status = if cancel {
+                    "Cancelled"
+                } else {
+                    let executable = match app {
+                        "Brave" => {
+                            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
+                        }
+                        "Calculator" => r"C:\Windows\System32\calc.exe",
+                        "Notepad" => r"C:\Windows\System32\notepad.exe",
+                        _ => return,
+                    };
+                    if std::process::Command::new(executable).spawn().is_ok() {
+                        "Started"
+                    } else {
+                        "Launch failed"
+                    }
+                }
+                .into();
+            }
+            return;
+        }
         let go = Rect::from_center_size(
-            pos2(r.right() - 28. - if busy { 72. } else { 0. }, y),
-            vec2(38., 38.),
+            pos2(r.right() - 56. - if busy { 63. } else { 0. }, y),
+            vec2(34., 34.),
         );
-        let mic_rect = go.translate(vec2(-43., 0.));
+        let mic_rect = go.translate(vec2(-38., 0.));
         let field = Rect::from_min_max(
-            pos2(r.left() + 10., y - 18.),
-            pos2(mic_rect.left() - 6., y + 18.),
+            pos2(r.left() + 79., y - 16.),
+            pos2(mic_rect.left() - 5., y + 16.),
         );
         let id = Id::new("free-input");
         let enter = ctx.memory(|m| m.has_focus(id))
@@ -1789,7 +1784,13 @@ impl App {
         {
             self.dialog = Some(Dialog::Reader);
         }
-        ui.label(text("Start opens a floating bar with the microphone off. Send a task to begin. Stop cancels the task. Close returns to chat.",13.,c.dim));
+        preference(
+            ui,
+            &mut self.voice_start,
+            "Start with microphone on for this session",
+            c,
+        );
+        ui.label(text("Local speech recognition. Stop cancels the task and microphone. Close returns to chat.",13.,c.dim));
         ui.label(text("Freebird works in your real apps for you: it sees the screen and uses the mouse, keyboard, files and commands. It asks before it sends, deletes, buys, installs or runs anything.",14.,c.dim));
         ui.label(text("With Claude or ChatGPT, pictures of your screen and the text of your requests go to that company under your own account. Close anything you do not want seen. Local models send nothing.",13.,c.dim));
         ui.label(
@@ -1910,7 +1911,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let (x, y, w) = (r.left(), r.top(), r.width());
         let private = self.private.is_some();
-        p.rect_filled(r, 0, c.card.gamma_multiply(0.54));
+        p.rect_filled(r, 0, c.card.gamma_multiply(0.88));
         let edge = Stroke::new(1.0_f32, c.edge.gamma_multiply(0.54));
         let grid = Stroke::new(1.0_f32, c.grid);
         p.vline(r.right(), r.y_range(), edge);
@@ -2266,7 +2267,7 @@ impl App {
     fn rail(&mut self, ui: &mut Ui, r: Rect) {
         let c = self.pal();
         let p = ui.painter().clone();
-        p.rect_filled(r, 0, c.card.gamma_multiply(0.54));
+        p.rect_filled(r, 0, c.card.gamma_multiply(0.88));
         p.vline(
             r.right(),
             r.y_range(),
@@ -2536,7 +2537,7 @@ impl App {
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         p.rect_filled(r.expand(4.), 28, c.soft.gamma_multiply(0.18));
         p.rect_filled(r, 24, c.ink.gamma_multiply(0.045));
-        p.rect_filled(r, 24, c.soft.gamma_multiply(0.74));
+        p.rect_filled(r, 24, c.soft.gamma_multiply(0.94));
         if focused {
             p.rect_stroke(
                 r.expand(2.),
@@ -2971,7 +2972,7 @@ impl App {
                             Frame::new()
                                 .inner_margin(Margin::symmetric(19, 13))
                                 .corner_radius(14)
-                                .fill(c.fill.gamma_multiply(0.64))
+                                .fill(c.fill.gamma_multiply(0.86))
                                 .show(ui, |ui| {
                                     ui.set_max_width(r.width() * 0.74);
                                     ui.add(
@@ -3754,7 +3755,9 @@ self.connections(ui,c);}
 }
               3=>{                    ui.label(text("Voice",12.,c.accent).font(ui_font(12.)));
                     self.voices(ui,c);
-                    if self.private.is_none(){
+                    if self.private.is_none() && self.studio.is_none(){
+                        if preference(ui,&mut self.data.brave_alias,"Suggest Brave for open, start or launch brace",c){self.store();}
+                        ui.label("Freebird asks before opening Brave, Calculator or Notepad.");
                         ui.label("Local vocabulary · one line per term");
                         ui.label(text("Heard | Spelling | Pronunciation. Review corrected Freebird commands before sending.",13.,c.dim));
                         ui.add(field(&mut self.dict_edit,"pasivity | Passivity | pass iv ity",3,c).char_limit(4096));
@@ -3767,7 +3770,7 @@ self.connections(ui,c);}
                         ui.add(field(&mut self.example_edit,"One reviewed example per line. Avoid secrets.",3,c).char_limit(2000));
                         ui.horizontal(|ui|{
                             if ui.button("Save").clicked(){self.data.vocabulary=self.dict_edit.clone();self.data.examples=self.example_edit.clone();self.store();}
-                            if ui.button("Reset").clicked(){self.dict_edit.clear();self.example_edit.clear();self.data.vocabulary.clear();self.data.examples.clear();self.store();}
+                            if ui.button("Reset").clicked(){self.dict_edit.clear();self.example_edit.clear();self.data.vocabulary.clear();self.data.brave_alias=false;self.data.examples.clear();self.store();}
                         });
                         let enabled=&mut self.data.free_personal;
                         if preference(ui,enabled,"Use reviewed examples in local Freebird",c){self.store();}
@@ -3798,7 +3801,7 @@ self.connections(ui,c);}
         let mut close = false;
         // Each window its own size: one id would squeeze a list into the last question's.
         let id = Id::new(("dialog", std::mem::discriminant(&d)));
-        let popup=Modal::new(id).frame(Frame::new().fill(c.card.gamma_multiply(0.97)).corner_radius(18).stroke(Stroke::new(1.0_f32,c.edge)).inner_margin(22)).show(ctx,|ui|{
+        let popup=Modal::new(id).frame(Frame::new().fill(c.card.gamma_multiply(0.996)).corner_radius(18).stroke(Stroke::new(1.0_f32,c.edge)).inner_margin(22)).show(ctx,|ui|{
             // Lists get the room the window has. Questions stay small.
             let long=matches!(d,Dialog::Reader|Dialog::Settings|Dialog::Models|Dialog::Memory|Dialog::Skill(_)|Dialog::Freebird|Dialog::Voices);
             let screen=ctx.content_rect().size();
@@ -4334,7 +4337,7 @@ fn segments(
         .ctx()
         .animate_value_with_time(ui.id().with((key, "thumb")), *selected as f32, 0.16);
     let thumb = rect(inner.left() + t * step, inner.top(), step, inner.height());
-    p.rect_filled(track, 19, c.fill.gamma_multiply(0.60));
+    p.rect_filled(track, 19, c.fill.gamma_multiply(0.80));
     p.rect_filled(thumb, 16, c.pick);
     for (i, (hit, &label)) in hits.iter().zip(labels).enumerate() {
         hit.widget_info(|| {
@@ -4424,7 +4427,7 @@ fn glyph(p: &Painter, at: Pos2, kind: Glyph, color: Color32) {
         Glyph::Retry => '\u{e14b}',    // rotate-ccw
         Glyph::Search => '\u{e154}',   // search
         Glyph::Plus => '\u{e140}',
-        Glyph::Bird => return bird::mark(p, at, size, color),
+        Glyph::Bird => '\u{e3c8}',
         Glyph::Call => '\u{e136}',     // phone
         Glyph::End => '\u{e13b}',      // phone-off
         Glyph::Private => '\u{e0bf}',  // eye-off
@@ -4605,17 +4608,6 @@ impl eframe::App for App {
         {
             self.switch(ctx, self.private.is_some(), None);
         }
-        if self.free.is_none() {
-            let c = self.pal();
-            TopBottomPanel::top("main-menu")
-                .exact_height(30.)
-                .frame(
-                    Frame::new()
-                        .fill(c.page.lerp_to_gamma(c.card, 0.54))
-                        .inner_margin(Margin::symmetric(8, 3)),
-                )
-                .show(ctx, |ui| self.menu_strip(ui));
-        }
         CentralPanel::default()
             .frame(Frame::new().fill(self.pal().page))
             .show(ctx, |ui| {
@@ -4700,9 +4692,26 @@ fn main() -> eframe::Result {
     }
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("Local profile required"))
         .join("Emancipated");
+    // Preview builds keep drafts and the vault isolated, but reuse the verified per-user media library.
+    let dir = if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--preview-profile")
+    {
+        dir.join("Preview").join(format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+        ))
+    } else {
+        dir
+    };
     let icon = app_icon();
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
+            .with_title(" ")
             .with_inner_size([1170., 780.])
             .with_min_inner_size(SMALLEST)
             .with_icon(icon),
@@ -4797,7 +4806,7 @@ mod privacy {
         let _ = fs::remove_dir_all(dir);
     }
     #[test]
-    fn menus_and_shortcut_labels_use_the_focused_window() {
+    fn shortcut_labels_use_the_focused_window() {
         let ctx = Context::default();
         setup(&ctx);
         let (tx, _) = mpsc::channel();
@@ -4814,9 +4823,6 @@ mod privacy {
                 ..Default::default()
             };
             let out = ctx.run(raw, |ctx| {
-                TopBottomPanel::top("menu")
-                    .exact_height(30.)
-                    .show(ctx, |ui| app.menu_strip(ui));
                 CentralPanel::default().show(ctx, |ui| app.sidebar(ui, rect(0., 30., 238., 750.)));
             });
             let has = |label: &str| {
@@ -4825,7 +4831,7 @@ mod privacy {
                     .any(|shape| matches!(&shape.shape,Shape::Text(t) if t.galley.text()==label))
             };
             for label in ["File", "Edit", "View", "Window"] {
-                assert!(has(label), "{label}");
+                assert!(!has(label), "{label}");
             }
             for label in ["Ctrl+N", "Ctrl+Shift+S", "Alt+B"] {
                 assert_eq!(has(label), focused && alt, "{label}");
@@ -4947,12 +4953,41 @@ mod privacy {
             let out = draw(&mut app, vec![]);
             assert!(out.shapes.iter().any(|s|matches!(&s.shape,Shape::Text(t) if t.galley.text()==if busy{"Stop"}else{"Ready"})));
         }
+        app.free.as_mut().unwrap().busy = false;
+        app.data.brave_alias = true;
+        app.spoken_task("Open brace.".into());
+        assert_eq!(app.free.as_ref().unwrap().proposal, Some("Brave"));
+        let out = draw(&mut app, vec![]);
+        assert!(
+            out.shapes.iter().any(
+                |s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="Open Brave locally?")
+            )
+        );
+        for pressed in [false, true, false] {
+            draw(&mut app, click(pos2(BAR.x - 145., BAR.y - 22.), pressed));
+        }
+        assert!(app.free.as_ref().unwrap().proposal.is_none());
+        app.data.brave_alias = false;
+        app.spoken_task("Open brace.".into());
+        assert_eq!(app.input, "Open brace.");
+        assert!(!app.free.as_ref().unwrap().busy);
+        app.input.clear();
+        app.spoken_task("Please start the calculator.".into());
+        assert_eq!(app.free.as_ref().unwrap().proposal, Some("Calculator"));
+        app.spoken_task("Cancel.".into());
+        assert!(app.free.as_ref().unwrap().proposal.is_none());
+        app.spoken_task("Do not open Brave.".into());
+        assert_eq!(app.input, "Do not open Brave.");
+        assert!(!app.free.as_ref().unwrap().busy);
         app.input = "session only".into();
         for pressed in [false, true, false] {
-            draw(&mut app, click(pos2(BAR.x - 21., 21.), pressed));
+            draw(&mut app, click(pos2(BAR.x - 21., BAR.y - 22.), pressed));
         }
         assert!(app.free.is_none() && app.mic.is_none());
         assert_eq!(app.input, "keep the chat draft");
+        app.private = Some(Default::default());
+        app.open_freebird(&ctx);
+        assert!(app.free.is_none() && app.dialog != Some(Dialog::Freebird) && app.mic.is_none());
         assert!(rx.try_recv().is_err());
     }
     #[test]

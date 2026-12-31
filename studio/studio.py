@@ -101,10 +101,12 @@ def load_reference(raw, size):
         return ImageOps.fit(ImageOps.exif_transpose(im).convert('RGB'),size)
 
 def render(index, prompt, reference, cancel, status):
-    if free_memory() < (6000 if index in MOTION else 4200):
+    if free_memory() < (5200 if index in MOTION else 4200):
         raise ValueError('Too little free VRAM. Wait for other GPU work to finish.')
     prepare(index,False,cancel,status)
-    if free_memory() < (6000 if index in MOTION else 4200):
+    free = free_memory()
+    compact = index in MOTION and free < 6000
+    if free < (5200 if index in MOTION else 4200):
         raise ValueError("GPU memory changed. Try again later.")
     status('Loading local components…')
     import torch
@@ -117,6 +119,8 @@ def render(index, prompt, reference, cancel, status):
     available,total=torch.cuda.mem_get_info()
     if isinstance(total,int):
         limit=min(available-1024**3,total*3//4)
+        if compact:
+            limit=min(limit,3*1024**3)
         if limit<=0:
             raise ValueError("GPU memory pressure")
         torch.cuda.set_per_process_memory_fraction(limit/total)
@@ -137,7 +141,8 @@ def render(index, prompt, reference, cancel, status):
         pipe=cls(vae=base.vae,text_encoder=base.text_encoder,tokenizer=base.tokenizer,
                   unet=base.unet,motion_adapter=adapter,scheduler=EulerDiscreteScheduler.from_config(
                   base.scheduler.config,timestep_spacing='trailing',beta_schedule='linear'))
-        args.update(height=256,width=384,num_inference_steps=MOTION[index],guidance_scale=1.)
+        # SD 1.5 needs text guidance to keep short clips close to the prompt.
+        args.update(height=256,width=384,num_inference_steps=MOTION[index],guidance_scale=3.)
         if reference:
             args.update(video=[[reference]*8],strength=0.75)
         else:
@@ -150,7 +155,11 @@ def render(index, prompt, reference, cancel, status):
             args.update(image=reference,strength=0.6)
         else:
             args.update(width=512,height=512)
-    pipe.enable_model_cpu_offload()
+    if compact:
+        status("Low VRAM · streaming video layers from CPU")
+        pipe.enable_sequential_cpu_offload()
+    else:
+        pipe.enable_model_cpu_offload()
     pipe.vae.enable_slicing()
     pipe.vae.enable_tiling()
     try:
@@ -161,8 +170,15 @@ def render(index, prompt, reference, cancel, status):
                 frames=output.frames[0]
                 import numpy as np
                 pixels=np.array([np.asarray(f) for f in frames],dtype=np.float32)/255
-                _,flags=base.run_safety_checker(pixels,torch.device('cpu'),torch.float16)
-                if flags is None or any(flags):
+                status("Checking all frames locally…")
+                # Check every frame, including on low-memory cards. Keep the original
+                # checker and preprocessing, and never expose an unchecked frame.
+                if len(frames)!=8:
+                    raise ValueError("Incomplete video")
+                device=torch.device("cuda" if torch.cuda.mem_get_info()[0]>=3072*1024**2 else "cpu")
+                base.safety_checker.to(device=device,dtype=torch.float32)
+                _,flags=base.run_safety_checker(pixels,device,torch.float32)
+                if flags is None or len(flags)!=len(frames) or any(flags):
                     raise ValueError('Clip withheld by safety check')
                 return frames
             if any(output.nsfw_content_detected or []):
@@ -218,7 +234,7 @@ def install_dependencies():
     dest.mkdir(exist_ok=True)
     part=ROOT/"runtime.whl.part"
     try:
-        for row in packages:
+        for number,row in enumerate(packages,1):
             name=row["name"]
             url=row["url"]
             if urlsplit(url).hostname not in ("files.pythonhosted.org","download-r2.pytorch.org") or not url.startswith("https://") or not url.endswith(".whl"):
@@ -229,7 +245,7 @@ def install_dependencies():
                 continue
             if shutil.disk_usage(ROOT).free<size+3*1024**3:
                 raise ValueError("Need more free disk space")
-            send("progress",text="Downloading "+name+" "+row["version"])
+            send("progress",text=f"Step 2/3 - Package {number}/{len(packages)}: {name}")
             done=0
             def advance(n):
                 nonlocal done
@@ -253,7 +269,7 @@ def install_dependencies():
                     with wheel.open(entry) as src,path.open("wb") as out:
                         shutil.copyfileobj(src,out,1024*1024)
             marker.touch()
-        send("progress",text="Checking local media components")
+        send("progress",text="Step 3/3 - Checking local media components")
         import importlib
         importlib.invalidate_caches()
         from diffusers import AnimateDiffPipeline, AnimateDiffVideoToVideoPipeline, AutoPipelineForImage2Image
@@ -323,6 +339,8 @@ def worker():
 if __name__=="__main__":
     try:
         worker()
+    except urllib.error.URLError:
+        send("error",text="Cannot reach the download host. Check the connection and retry. Verified packages will be reused.")
     except ImportError:
         send("error",text="A media component is missing. Choose Set up runtime to retry.")
     except ValueError as e:

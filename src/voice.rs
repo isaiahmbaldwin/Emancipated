@@ -96,6 +96,7 @@ pub enum Mode {
     PushToTalk,
     // Hands-free, but only listens: speech for a text box or Freebird.
     Dictate,
+    Freebird,
     // Speaks without opening the microphone, for voice previews.
     SpeakOnly,
 }
@@ -148,7 +149,10 @@ impl Voice {
                 wake();
             };
             let hear: Hear = Arc::new(move |pcm, wanted| transcribe(&exe, &whisper, pcm, wanted));
-            let maker = Maker::start(runtime, (mode != Mode::Dictate).then_some(kokoro));
+            let maker = Maker::start(
+                runtime,
+                (!matches!(mode, Mode::Dictate | Mode::Freebird)).then_some(kokoro),
+            );
             if let Err(e) = session(mode, cmds, &status, hear, maker, send.clone()) {
                 send(Event::Error(e));
             }
@@ -217,8 +221,11 @@ fn session(
     } else {
         Some(Ear::open()?)
     };
-    let free = matches!(mode, Mode::HandsFree | Mode::Dictate);
+    let free = matches!(mode, Mode::HandsFree | Mode::Dictate | Mode::Freebird);
     let mut vad = Vad::default();
+    if mode == Mode::Freebird {
+        vad.lull = 6;
+    }
     let mut clip = Zeroizing::new(Vec::<i16>::new());
     let pending = Arc::new(AtomicUsize::new(0));
     let current = Arc::new(AtomicU64::new(0)); // the newest guess
@@ -228,7 +235,7 @@ fn session(
     let mut sampled = 0usize;
     let mut guess: Option<Guess> = None;
     let mut last: Option<std::thread::JoinHandle<()>> = None;
-    let mut ready = mode == Mode::Dictate;
+    let mut ready = matches!(mode, Mode::Dictate | Mode::Freebird);
     let mut turn = 0; // speech made for an earlier turn is thrown away
     let (mut held, mut muted, mut finishing) = (false, false, false);
     let mut tail = 0; // frames still recorded after push-to-talk is released
@@ -325,7 +332,7 @@ fn session(
                 clip.clear();
             }
         }
-        if !vad.active || muted || vad.quiet >= LULL || finishing {
+        if !vad.active || muted || vad.quiet >= vad.lull || finishing {
             if preview.take().is_some() && guess.is_none() {
                 current.fetch_add(1, Ordering::Relaxed);
             }
@@ -342,7 +349,12 @@ fn session(
                 }
                 preview = None;
             }
-            if preview.is_none() && clip.len() >= sampled + RATE as usize * 2 {
+            let interval = if mode == Mode::Freebird && sampled == 0 {
+                RATE as usize * 6 / 5
+            } else {
+                RATE as usize * 2
+            };
+            if preview.is_none() && clip.len() >= sampled + interval {
                 sampled = clip.len();
                 let pcm =
                     Zeroizing::new(clip[clip.len().saturating_sub(RATE as usize * 5)..].to_vec());
@@ -439,7 +451,7 @@ fn session(
             },
             Ordering::Relaxed,
         );
-        let now = if held || vad.active && vad.quiet < LULL {
+        let now = if held || vad.active && vad.quiet < vad.lull {
             State::Hearing
         } else if playing {
             State::Speaking
@@ -469,7 +481,9 @@ fn patience(words: &str, mode: Mode) -> u32 {
     let word = end.rsplit(' ').next().unwrap_or("").to_lowercase();
     if words.ends_with(['-', ',', '…']) || words.ends_with("...") || OPEN.contains(&&*word) {
         65
-    } else if mode == Mode::Dictate {
+    } else if mode == Mode::Freebird && words.ends_with(['.', '!', '?']) {
+        21
+    } else if matches!(mode, Mode::Dictate | Mode::Freebird) {
         30
     } else {
         18
@@ -512,6 +526,7 @@ enum Edge {
 // Follows someone's speech from the loudness of 20 ms frames. It learns the
 // room's noise floor and how loudly the microphone picks up our spoken reply.
 struct Vad {
+    lull: u32,
     floor: f32,
     echo: f32,
     // How far above the echo a sound must be. Grows with every false alarm.
@@ -525,6 +540,7 @@ struct Vad {
 impl Default for Vad {
     fn default() -> Self {
         Self {
+            lull: LULL,
             floor: 100.,
             echo: 0.,
             wary: 1.4,
@@ -550,7 +566,7 @@ impl Vad {
             if level <= room * 0.6 {
                 self.loud = 0;
                 self.quiet += 1;
-                return if self.quiet == LULL {
+                return if self.quiet == self.lull {
                     Edge::Lull
                 } else {
                     Edge::None
@@ -561,7 +577,7 @@ impl Vad {
             if self.loud < 3 {
                 return Edge::None;
             }
-            let again = self.quiet >= LULL;
+            let again = self.quiet >= self.lull;
             self.quiet = 0;
             return if again { Edge::Again } else { Edge::None };
         }
@@ -1260,15 +1276,30 @@ fn transcribe(
     pcm: &[i16],
     wanted: &dyn Fn() -> bool,
 ) -> Result<Option<String>, String> {
+    decode_speech(exe, model, pcm, wanted, false)
+}
+fn decode_speech(
+    exe: &Path,
+    model: &Path,
+    pcm: &[i16],
+    wanted: &dyn Fn() -> bool,
+    baseline: bool,
+) -> Result<Option<String>, String> {
     let fail = |e: std::io::Error| format!("Speech recognition failed: {e}");
-    let mut child = Command::new(exe)
+    // Too little encoder context clips the final noun of short commands.
+    let context = (pcm.len() / FRAME + 128).clamp(if baseline { 0 } else { 512 }, 1500);
+    let mut command = Command::new(exe);
+    command
         .arg("-m")
         .arg(model)
-        // Encoding only as much audio as there is makes short turns much faster.
-        .args(["-ac", &(pcm.len() / FRAME + 128).min(1500).to_string()])
-        .args([
-            "-t", "2", "-nt", "-np", "-sns", "-otxt", "-of", "-", "-f", "-",
-        ])
+        .arg("-ac")
+        .arg(context.to_string())
+        .args(["-ng", "-t", "2", "-nt", "-np", "-sns", "-otxt", "-of", "-"]);
+    if !baseline {
+        command.args(["-nf", "-bs", "2", "-bo", "2"]);
+    }
+    let mut child = command
+        .args(["-f", "-"])
         .creation_flags(0x08000000)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1330,6 +1361,20 @@ fn clean(text: &str) -> String {
     }
     let out = kept.join(" ");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Discard pathological autoregressive loops before dispatching any transcript.
+    let mut previous = "";
+    let mut repeats = 0;
+    for word in out.split_whitespace() {
+        if word.eq_ignore_ascii_case(previous) {
+            repeats += 1;
+        } else {
+            repeats = 1;
+        }
+        if repeats >= 6 {
+            return String::new();
+        }
+        previous = word;
+    }
     if out.chars().any(char::is_alphanumeric) {
         out
     } else {
@@ -1393,6 +1438,7 @@ mod tests {
     fn ignores_sound_notes() {
         assert_eq!(clean(" [BLANK_AUDIO]\n"), "");
         assert_eq!(clean("(coughs) ..."), "");
+        assert_eq!(clean("Open open open open open open brave"), "");
         assert_eq!(clean("\n Hello (laughs)\n there. "), "Hello there.");
     }
 
@@ -1422,6 +1468,9 @@ mod tests {
 
     #[test]
     fn waits_longer_when_a_sentence_is_unfinished() {
+        assert_eq!(patience("Show the calendar.", Mode::Freebird), 21);
+        assert_eq!(patience("Open the", Mode::Freebird), 65);
+        assert_eq!(patience("Show the calendar", Mode::Freebird), 30);
         let p = |s| patience(s, Mode::HandsFree);
         assert!(p("What time is it?") < 20);
         assert!(p("I was thinking and.") > 60 && p("So, um...") > 60);
@@ -1722,6 +1771,7 @@ fn synthetic_voice_latency() {
     let models = root.join("models");
     let synth = Speech::open(&root.join("runtime/voice"), &models.join("kokoro"), false).unwrap();
     let mut timing = vec![];
+    let mut endpoint = [Vec::new(), Vec::new()];
     let mut corrected = 0;
     let mut exact = 0;
     let cases = [
@@ -1745,7 +1795,16 @@ fn synthetic_voice_latency() {
         )
         .unwrap()
         .unwrap();
-        timing.push(start.elapsed().as_millis());
+        let elapsed = start.elapsed().as_millis();
+        timing.push(elapsed);
+        for (idx, (mode, lull)) in [(Mode::Dictate, LULL), (Mode::Freebird, 6)]
+            .into_iter()
+            .enumerate()
+        {
+            endpoint[idx].push(
+                (elapsed + 20 * u128::from(lull)).max(20 * u128::from(patience(&heard, mode))),
+            );
+        }
         exact += usize::from(normalize(&heard) == normalize(line));
         corrected += usize::from(
             normalize(&correct(&heard, "calender|calendar|calendar", false)) == normalize(line),
@@ -1756,5 +1815,265 @@ fn synthetic_voice_latency() {
         "12 synthetic utterances. Final ASR p50={} ms p95={} ms. Exact before={exact}, after={corrected}",
         timing[5], timing[11]
     );
+    for sample in &mut endpoint {
+        sample.sort();
+        println!(
+            "Estimated endpoint incl measured ASR (ms) p50={} p95={}",
+            sample[5], sample[11]
+        );
+    }
     assert!(exact >= 6 && corrected >= exact);
+}
+
+/// A proposal only. Neither an ASR result nor a vocabulary rule may authorize a launch.
+pub fn app_proposal(input: &str, brave_alias: bool) -> Option<&'static str> {
+    let words = input
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .to_ascii_lowercase();
+    let words = words.strip_prefix("please ").unwrap_or(&words);
+    let words = words.strip_suffix(" please").unwrap_or(words);
+    let (verb, app) = words.split_once(' ')?;
+    if !matches!(verb, "open" | "launch" | "start") {
+        return None;
+    }
+    match app {
+        "brave" | "brave browser" => Some("Brave"),
+        "brace" if brave_alias => Some("Brave"),
+        "notepad" => Some("Notepad"),
+        "calculator" | "the calculator" => Some("Calculator"),
+        _ => None,
+    }
+}
+#[test]
+fn narrow_spoken_app_names() {
+    assert_eq!(
+        app_proposal("Please start the calculator.", false),
+        Some("Calculator")
+    );
+    assert_eq!(app_proposal("launch Brave please", false), Some("Brave"));
+    assert_eq!(app_proposal("Open brace.", false), None);
+    assert_eq!(app_proposal("Open brace.", true), Some("Brave"));
+    for text in [
+        "open brace.txt",
+        "I need a brace.",
+        "Don't open Brave",
+        "open brave --flag",
+        "open brave and start calculator",
+        "open Brave?",
+        "open brave\nstart notepad",
+    ] {
+        assert_eq!(app_proposal(text, true), None);
+    }
+}
+
+#[test]
+#[ignore = "Local CPU ASR with synthetic US/UK speech and a visible Tk confirmation fixture. Requires Python with Tk, dist/polished. No mic, app launch or capture."]
+fn synthetic_app_review() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::{Duration, Instant};
+    fn distance(a: &[&str], b: &[&str]) -> usize {
+        let mut row: Vec<_> = (0..=b.len()).collect();
+        for (i, x) in a.iter().enumerate() {
+            let old = row.clone();
+            row[0] = i + 1;
+            for (j, y) in b.iter().enumerate() {
+                row[j + 1] = (old[j + 1] + 1)
+                    .min(row[j] + 1)
+                    .min(old[j] + usize::from(x != y));
+            }
+        }
+        row[b.len()]
+    }
+    let mut view = Command::new("python")
+        .args([
+            "-I",
+            "-B",
+            "-c",
+            r#"
+import tkinter as tk,sys
+r=tk.Tk()
+r.title("Freebird synthetic review test")
+label=tk.Label(r,text="Preparing synthetic speech",width=38,pady=14)
+label.pack()
+r.update()
+for x in sys.stdin:
+ label.configure(text=x.strip())
+ r.update()
+ print(label.cget("text") if x.startswith(("Home","Mock pane")) else "shown",flush=True)
+"#,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ack = BufReader::new(view.stdout.take().unwrap());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("dist/polished");
+    let models = root.join("models");
+
+    let norm = |s: &str| s.to_ascii_lowercase().replace(['.', ',', '!', '?'], "");
+    let baseline = std::env::var_os("EMANCIPATED_BASELINE").is_some();
+    let held = std::env::var_os("EMANCIPATED_HELD_OUT").is_some();
+    let mut decode = vec![];
+    let mut paint = vec![];
+    let mut actions = vec![];
+    let mut all = vec![];
+    let mut long = vec![];
+    let mut short = vec![];
+    let mut undo = 0;
+    let mut expected_hits = 0;
+    let mut negative = 0;
+    let voices = if held { [1, 5, 8, 9] } else { [0, 4, 7, 9] };
+    let mut times = Vec::new();
+    let (mut errors, mut adjusted, mut words, mut wrong, mut raw_hits) = (0, 0, 0, 0, 0);
+    for v in voices {
+        let synth = Speech::open(
+            &root.join("runtime/voice"),
+            &models.join("kokoro"),
+            VOICES[v].british,
+        )
+        .unwrap();
+        let cases = if held {
+            [
+                "Please start the calculator.",
+                "Open Brave browser.",
+                "Launch Notepad please.",
+                "Start Brave.",
+                "Do not launch Notepad.",
+                "Do I need a brace for a long walk in the park?",
+                "Please open the blue notebook and look for the garden schedule.",
+                "Open Brave or Calculator.",
+                "Cancel that and keep the current page open.",
+            ]
+            .as_slice()
+        } else {
+            [
+                "Open Brave.",
+                "Launch Brave.",
+                "Open Calculator.",
+                "Open Notepad.",
+                "I need a brace.",
+                "Do not open Brave.",
+                "Show my notebook.",
+            ]
+            .as_slice()
+        };
+        for &line in cases {
+            let samples = synth.make(line, VOICES[v].id).unwrap();
+            let mut pcm = vec![0i16; PREROLL * FRAME];
+            pcm.extend((0..samples.len() * 2 / 3).map(|i| samples[i * 3 / 2]));
+            let lull = if baseline { 9 } else { 6 };
+            pcm.resize(pcm.len() + lull * FRAME, 0);
+            let t = Instant::now();
+            std::thread::sleep(Duration::from_millis((lull * 20) as u64));
+            let started = Instant::now();
+            let heard = decode_speech(
+                &root.join("runtime/whisper/whisper-cli.exe"),
+                &models.join(crate::catalog::SPEECH_FILE),
+                &pcm,
+                &|| true,
+                baseline,
+            )
+            .unwrap()
+            .unwrap_or_default();
+            decode.push(started.elapsed().as_millis());
+            let wait = Duration::from_millis(
+                20 * u64::from(patience(
+                    &heard,
+                    if baseline {
+                        Mode::Dictate
+                    } else {
+                        Mode::Freebird
+                    },
+                )),
+            );
+            std::thread::sleep(wait.saturating_sub(t.elapsed()));
+            let want = match line {
+                "Open Brave." | "Launch Brave." | "Open Brave browser." | "Start Brave." => {
+                    Some("Brave")
+                }
+                "Open Calculator." | "Please start the calculator." => Some("Calculator"),
+                "Open Notepad." | "Launch Notepad please." => Some("Notepad"),
+                _ => None,
+            };
+            if want.is_some() {
+                expected_hits += 1;
+            } else {
+                negative += 1;
+            }
+            let painted = Instant::now();
+            let raw = app_proposal(&heard, false);
+            let got = app_proposal(&heard, true);
+            let message = got.map_or("No local launch".to_owned(), |name| {
+                format!("Review opening {name}?")
+            });
+            writeln!(view.stdin.as_mut().unwrap(), "{message}").unwrap();
+            let mut response = String::new();
+            ack.read_line(&mut response).unwrap();
+            assert_eq!(response.trim(), "shown");
+            paint.push(painted.elapsed().as_micros());
+            let ms = t.elapsed().as_millis();
+            all.push(ms);
+            if line.split_whitespace().count() > 5 {
+                long.push(ms);
+            } else {
+                short.push(ms);
+            }
+            if want.is_some() && want == got {
+                times.push(ms);
+                // A known-answer oracle authorizes only an in-fixture label change.
+                for label in [format!("Mock pane - {}", want.unwrap()), "Home".to_string()] {
+                    writeln!(view.stdin.as_mut().unwrap(), "{label}").unwrap();
+                    response.clear();
+                    ack.read_line(&mut response).unwrap();
+                    assert_eq!(response.trim(), label);
+                    if label == "Home" {
+                        undo += 1;
+                    } else {
+                        actions.push(t.elapsed().as_millis());
+                    }
+                }
+            }
+            raw_hits += usize::from(want.is_some() && raw == want);
+            wrong += usize::from(got.is_some() && got != want);
+            let (a, b) = (norm(line), norm(&heard));
+            let expected: Vec<_> = a.split_whitespace().collect();
+            words += expected.len();
+            errors += distance(&expected, &b.split_whitespace().collect::<Vec<_>>());
+            let c = if got != raw {
+                b.replace("brace", "brave")
+            } else {
+                b
+            };
+            adjusted += distance(&expected, &c.split_whitespace().collect::<Vec<_>>());
+            println!("{v} {line} => {heard} {ms} ms");
+        }
+    }
+    drop(view.stdin.take());
+    view.wait().unwrap();
+    let n = times.len();
+    println!(
+        "baseline={baseline} held={held} words={errors}/{words} adjusted={adjusted} raw={raw_hits} matched={n}/{expected_hits} negatives={negative} false proposals={wrong} mock undo={undo}"
+    );
+    for (name, mut v) in [
+        ("decode", decode),
+        ("review", times),
+        ("all", all),
+        ("short", short),
+        ("long", long),
+        ("paint_us", paint),
+        ("mock_action", actions),
+    ] {
+        v.sort();
+        let count = v.len();
+        if count > 0 {
+            println!(
+                "{name} p50={} p95={}",
+                v[(count - 1) / 2],
+                v[(count * 95).div_ceil(100) - 1]
+            );
+        }
+    }
+    assert_eq!(undo, n);
+    assert_eq!(wrong, 0);
 }

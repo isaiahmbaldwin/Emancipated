@@ -1241,7 +1241,14 @@ impl Session {
                         }
                     },
                 };
-                let brief = learned.lock().unwrap().brief(&task, local, used == 0);
+                let brief = {
+                    let memory = learned.lock().unwrap();
+                    if record {
+                        memory.brief(&task, local, used == 0)
+                    } else {
+                        memory.reviewed_context(&task, local)
+                    }
+                };
                 let mut full = format!("{}{brief}{task}", std::mem::take(&mut aside));
                 if used == 0 && !past.is_empty() {
                     full.push_str(&format!("\n(Earlier in this session:\n{past})"));
@@ -1542,6 +1549,21 @@ mod tests {
         assert!(!risky(json!({"do":"open","target":"Notepad"})));
         assert!(!risky(json!({"do":"open","target":"https://example.com"})));
         assert!(!risky(json!({"do":"open","target":"C:\\Users"})));
+    }
+    #[test]
+    fn negative_and_ambiguous_shortcuts_wait() {
+        for task in [
+            "Don't mute the computer",
+            "do not play",
+            "what would pause do?",
+            "play or pause",
+            "not the next track",
+            "show desktop or mute sound",
+            "undo the last step",
+            "skip the first line",
+        ] {
+            assert!(quick(task).is_none(), "{task}");
+        }
     }
     #[test]
     fn repeats_only_what_cannot_differ() {
