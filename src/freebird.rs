@@ -1151,9 +1151,8 @@ impl Session {
                 wake();
             };
             let mut hands = Hands::new(auto);
-            // Connect before the first task so that it starts at once.
-            let mut brain = make();
-            std::thread::spawn(|| desktop::has_app(""));
+            // Opening the bar alone must not connect a provider or inspect apps.
+            let mut brain: Result<Brain, String> = Err(String::new());
             let mut past = String::new();
             // Done without the model, which should hear about it.
             let mut aside = String::new();

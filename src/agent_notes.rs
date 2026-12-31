@@ -49,12 +49,12 @@ impl App {
             *ed = Editor::default();
             ed.item.project = project;
         }
-        let mut changed = ui
-            .checkbox(
-                &mut book.enabled,
-                "Use reviewed notes with local Agent requests",
-            )
-            .changed();
+        let mut changed = preference(
+            ui,
+            &mut book.enabled,
+            "Use reviewed notes with local Agent requests",
+            c,
+        );
         ui.label(text("Relevant notes expire after 90 days. They are excluded from cloud, private and automatic actions. Save only non-sensitive information.",13.,c.dim));
         if book.enabled {
             if let Some((id, pattern)) = source

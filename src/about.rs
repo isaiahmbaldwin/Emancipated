@@ -33,7 +33,7 @@ pub const GUIDE: [(&str, &str); 14] = [
     ),
     (
         "FREEBIRD",
-        "**Freebird** in the sidebar, or **Ctrl + Shift + Space** from anywhere while the app is open, lets a model work in your real apps. It sees the screen and uses the mouse and keyboard, opens apps and sites, handles files and runs commands. It works silently. When it needs to show, tell or ask you something, it draws arrows, circles and notes on your screen.\n\nThe window becomes a small bar at the top of the screen that stays above your apps. Type a task and press **Go**, or press the microphone and say it. Click the bird to change what runs it, and drag the bar to move it. Keep talking while it works: what you add is done next. Move the mouse or type to pause it. Press **Esc** twice, press **Stop** or say “stop” to stop it.\n\nIt learns. What worked and what you prefer is saved on this PC, whichever model runs it. A simple task it has done once is then repeated at once, without a model, also with other words in it: after “search YouTube for cats”, “search YouTube for trains” is instant. Say “no” or “undo” right after a task to make it forget that one, or “no, …” to show how it should go. **Settings**, then **Memory and skills**, lists every skill, and you can change or delete each one. What it learned with a local model is never shown to Claude or ChatGPT.\n\nText is pasted in one go, and your clipboard is put back right after.\n\nIt asks before it runs a command, writes a file, sends, buys, deletes, installs or closes something you did not ask to close. It can misjudge what a button does, so save your work first and watch it. **Autonomous** in **Settings** turns the questions off.\n\nChoose what runs it. **Claude** and **ChatGPT** use the plans you are signed in to on this PC, count toward their limits, and receive pictures of your screen. **Local models** keep everything here but only manage simple tasks. It cannot control apps running as administrator or Windows permission screens.",
+        "Open **Freebird** from the sidebar or press **Alt+B** while Emancipated has focus. Hold Alt to see keyboard shortcuts. Choose a model and click **Start session** to open the floating bar. The microphone starts off.\n\nType a task and press Enter or click the arrow. Clicking the microphone starts local recognition and can submit spoken tasks. Freebird can use the mouse, keyboard, apps, files and commands. Watch each action. Confirmation stays on, but risky actions can be missed.\n\nDrag the status line to move the bar. Click Stop to cancel work, or close the bar to end the session and return to your draft. The bird returns to model selection. Settings → Voice manages reviewed local examples and corrections.\n\nChoose what runs it. **Claude** and **ChatGPT** use the plans you are signed in to on this PC, count toward their limits, and receive pictures of your screen. **Local models** keep everything here but only manage simple tasks. It cannot control apps running as administrator or Windows permission screens.",
     ),
     (
         "OTHER AI TOOLS",
@@ -49,7 +49,7 @@ pub const GUIDE: [(&str, &str); 14] = [
     ),
     (
         "INCOGNITO",
-        "The **sunglasses** at the top right start an incognito chat. It turns the app purple and keeps the chat in memory only. Saved notes, history and copying are off, and the window asks Windows to block screen capture. Leaving discards the chat. In Agent mode, files it writes and sites it visits still leave traces outside the app.",
+        "The **crossed-out eye** at the top right starts an incognito chat. It turns the app purple and keeps the chat in memory only. Saved notes, history and copying are off, and the window asks Windows to block screen capture. Leaving discards the chat. In Agent mode, files it writes and sites it visits still leave traces outside the app.",
     ),
     (
         "PROJECTS",
@@ -109,8 +109,8 @@ mod tests {
     use super::*;
     #[test]
     fn helps_only_with_the_app() {
-        assert!(help("How does Freebird learn new skills?").contains("It learns."));
-        assert!(help("What is incognito for in this app?").contains("sunglasses"));
+        assert!(help("How does Freebird learn new skills?").contains("reviewed local examples"));
+        assert!(help("What is incognito for in this app?").contains("crossed-out eye"));
         assert!(help("How do tides work?").is_empty());
     }
 }

@@ -357,14 +357,27 @@ impl Studio {
         ui.horizontal(|ui| {
             let (mark, _) = ui.allocate_exact_size(vec2(24., 32.), Sense::hover());
             glyph(ui.painter(), mark.center(), Glyph::Studio, c.accent);
-            ui.label(text("Studio", 30., c.ink).font(title(30.)));
+            ui.label(text("Studio", 26., c.ink).font(title(26.)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(!busy, Checkbox::new(&mut self.private, "Incognito"))
-                    .changed()
-                {
+                let (area, _) = ui.allocate_exact_size(vec2(38., 38.), Sense::hover());
+                let tip = if busy {
+                    "Finish or cancel the current operation first"
+                } else {
+                    "Switch incognito and clear this preview and prompt"
+                };
+                if private_action(ui, area, self.private, !busy, tip, c) {
+                    self.private = !self.private;
                     self.clear(&ctx);
                 }
+                ui.label(text(
+                    if self.private {
+                        "Incognito"
+                    } else {
+                        "Local session"
+                    },
+                    13.,
+                    if self.private { c.iris } else { c.dim },
+                ));
             });
         });
         ui.label(text("Local previews only. Leaving Studio clears the session. OS and driver logs, existing files and exports are outside this protection.",13.,c.dim));
@@ -372,11 +385,19 @@ impl Studio {
         let prev = self.index;
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal_wrapped(|ui| {
-                for (i, name) in [(0, "Image"), (1, "Video")] {
-                    let active = self.index % 2 == i;
-                    if ui.selectable_label(active, name).clicked() && !active {
-                        self.index = i;
-                    }
+                let mut mode = self.index % 2;
+                let (track, _) = ui.allocate_exact_size(vec2(158., 36.), Sense::hover());
+                segments(
+                    ui,
+                    "studio-mode",
+                    track,
+                    &["Image", "Video"],
+                    &mut mode,
+                    !busy,
+                    c,
+                );
+                if mode != self.index % 2 {
+                    self.index = mode;
                 }
                 ComboBox::from_id_salt("media-model")
                     .width(255.)
@@ -506,7 +527,7 @@ impl Studio {
         ui.add_space(4.);
         let frame = Frame::new()
             .inner_margin(16)
-            .corner_radius(14)
+            .corner_radius(24)
             .fill(c.soft.gamma_multiply(0.85))
             .stroke(Stroke::new(1.0_f32, c.edge));
         frame.show(ui, |ui| {
@@ -518,7 +539,7 @@ impl Studio {
                     .desired_width(f32::INFINITY)
                     .desired_rows(3)
                     .char_limit(4000)
-                    .font(FontId::proportional(16.))
+                    .font(FontId::proportional(15.5))
                     .frame(false)
                     .hint_text(if video {
                         "Describe a short animation…"

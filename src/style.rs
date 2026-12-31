@@ -5,8 +5,24 @@ use windows_sys::Win32::Graphics::Dwm::{
 
 // Older versions of Windows can ignore the optional caption colors.
 pub fn caption(handle: isize, c: Palette) {
+    use windows_sys::Win32::UI::Controls::{
+        SetWindowThemeAttribute, WTA_NONCLIENT, WTA_OPTIONS, WTNCA_NODRAWICON,
+    };
+    // Suppress only the caption duplicate. Preserve the app and taskbar icons.
+    let opts = WTA_OPTIONS {
+        dwFlags: WTNCA_NODRAWICON,
+        dwMask: WTNCA_NODRAWICON,
+    };
+    unsafe {
+        SetWindowThemeAttribute(
+            handle as _,
+            WTA_NONCLIENT,
+            (&raw const opts).cast(),
+            std::mem::size_of_val(&opts) as u32,
+        );
+    }
     for (attr, color) in [
-        (DWMWA_CAPTION_COLOR, c.page),
+        (DWMWA_CAPTION_COLOR, c.page.lerp_to_gamma(c.card, 0.54)),
         (DWMWA_TEXT_COLOR, c.dim),
         (DWMWA_BORDER_COLOR, c.edge),
     ] {
@@ -158,7 +174,7 @@ pub fn apply_theme(ctx: &Context, light: bool, accent: Color32) {
     };
     let v = &mut s.visuals;
     v.window_corner_radius = CornerRadius::same(6);
-    v.menu_corner_radius = CornerRadius::same(4);
+    v.menu_corner_radius = CornerRadius::same(12);
     v.panel_fill = c.page;
     v.window_fill = c.card;
     v.extreme_bg_color = c.page;
@@ -174,7 +190,7 @@ pub fn apply_theme(ctx: &Context, light: bool, accent: Color32) {
         &mut w.hovered,
         &mut w.open,
     ] {
-        b.corner_radius = CornerRadius::same(3);
+        b.corner_radius = CornerRadius::same(16);
         b.expansion = 0.;
         b.weak_bg_fill = c.card;
         b.bg_fill = c.fill;
@@ -209,14 +225,14 @@ pub fn logo(p: &Painter, c: Pos2, size: f32, color: Color32) {
     }
 }
 pub fn outline(p: &Painter, r: Rect, color: Color32) {
-    p.rect_stroke(r, 0, Stroke::new(1.0_f32, color), StrokeKind::Inside);
+    p.rect_stroke(r, 15, Stroke::new(1.0_f32, color), StrokeKind::Inside);
 }
 pub fn control(ui: &Ui, id: &str, r: Rect, label: &str, c: Palette) -> Response {
     let a = mouse(ui, id, r);
     let p = ui.painter();
     let hover = a.hovered();
     if hover {
-        p.rect_filled(r, 0, c.soft);
+        p.rect_filled(r, 15, c.soft);
     }
     outline(p, r, if hover { c.accent } else { c.edge });
     p.text(
@@ -232,7 +248,7 @@ pub fn control(ui: &Ui, id: &str, r: Rect, label: &str, c: Palette) -> Response 
 pub fn option(ui: &mut Ui, on: bool, name: &str, detail: &str, c: Palette) -> bool {
     let out = Frame::new()
         .inner_margin(Margin::symmetric(14, 11))
-        .corner_radius(7)
+        .corner_radius(13)
         .fill(if on { c.soft } else { c.card })
         .stroke(Stroke::new(
             1.0_f32,

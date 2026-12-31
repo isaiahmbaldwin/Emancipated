@@ -48,9 +48,6 @@ pub struct Library {
     // What Freebird has picked up from the user's tasks.
     #[serde(default)]
     pub learned: Learned,
-    // Freebird starts with the microphone on.
-    #[serde(default)]
-    pub free_mic: bool,
     #[serde(default)]
     pub projects: Vec<Project>,
     // What models call the user. Empty for nothing.
@@ -62,9 +59,6 @@ pub struct Library {
     // Chats do not add to the memory.
     #[serde(default)]
     pub no_learning: bool,
-    // Freebird was started before, so it needs no introduction.
-    #[serde(default)]
-    pub free_ready: bool,
     // The first-run window has been shown.
     #[serde(default)]
     pub welcomed: bool,
