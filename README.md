@@ -15,7 +15,7 @@ Local models run on your computer. No account, no telemetry.
 
 ## What it does
 
-| | |
+| Part | What you get |
 | --- | --- |
 | **Chat** | Local models for writing, reasoning and code. Or connect the Claude or ChatGPT plan you already have. |
 | **Studio** | Images and short videos from a description or a reference image. Import your own models. |
@@ -62,9 +62,10 @@ Press **Alt+B** and say or type what you want. Freebird draws arrows, circles an
 Every command, file and result appears in the conversation.
 
 <details>
-<summary><b>More screens</b>: model menu and light mode</summary>
+<summary><b>More screens</b>: video, model menu and light mode</summary>
 <br>
 
+<img src="docs/pictures/video.webp" width="880" alt="Studio in video mode with a generated clip of a puppy on a beach">
 <img src="docs/pictures/models.webp" width="880" alt="The model menu with cloud plans and local models">
 <img src="docs/pictures/light.webp" width="880" alt="A coding chat in light mode">
 
