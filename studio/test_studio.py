@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import tempfile
 import threading
@@ -115,6 +116,41 @@ class StudioTest(unittest.TestCase):
                             studio.render(index, 'a tree', None, threading.Event(), Mock())
                     else:
                         self.assertEqual(studio.render(index, 'a tree', None, threading.Event(), Mock()), ['frame'])
+
+    def test_import(self):
+        cat = json.loads(json.dumps(studio.CAT[:studio.BUILTIN]))
+        with tempfile.TemporaryDirectory() as temp, patch.object(studio, 'ROOT', Path(temp) / 'media'), \
+                patch.object(studio, 'CAT', cat), patch.object(studio, 'prepare') as prepare, \
+                patch.object(studio, 'identify', return_value='Z-Image') as identify:
+            def add(name, strict=True):
+                path = Path(temp) / name
+                path.write_bytes(b'weights')
+                studio.import_model(path, strict, threading.Event(), Mock())
+                return path
+            for name in ('bad.ckpt', 'bad.pt'):
+                with self.assertRaisesRegex(ValueError, 'gguf'):
+                    add(name)
+            identify.assert_not_called()
+            identify.return_value = 'FLUX'
+            with self.assertRaisesRegex(ValueError, 'not supported'):
+                add('flux.gguf')
+            identify.return_value = 'Z-Image'
+            source = add('mine.gguf', False)
+            index = studio.BUILTIN
+            self.assertEqual((cat[index]['name'], studio.kind(index), cat[index]['strict']), ('mine', studio.IMAGE, False))
+            # It uses the built-in encoder and decoder, in the order the engine is given them.
+            self.assertEqual([f[0] for f in studio.files(index)][1:3], [f[0] for f in studio.files(studio.IMAGE)][1:3])
+            self.assertEqual(prepare.call_args.args[0], index)
+            for reference, strict in ((None, False), ('picture', True)):
+                with patch.object(studio, 'free_memory', return_value=7200), \
+                        patch.object(studio, 'compact_render', return_value=['frame']), \
+                        patch.object(studio, 'withheld', return_value=False) as withheld:
+                    studio.render(index, 'a tree', reference, threading.Event(), Mock())
+                    self.assertEqual(withheld.call_args.args[2], strict)
+            studio.remove(index)
+            studio.load_imports()
+            self.assertEqual(len(cat), studio.BUILTIN)
+            self.assertTrue(source.exists())
 
     def test_busy_gpu(self):
         with patch.object(studio, 'free_memory', return_value=505), patch.object(studio, 'prepare') as load:

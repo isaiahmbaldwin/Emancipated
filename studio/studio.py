@@ -16,6 +16,35 @@ MOTION = {1: 4, 3: 2}
 IMAGE, VIDEO = 4, 5
 SIZES = {1: (384,256), 3: (384,256), IMAGE: (1024,1024), VIDEO: (832,480)}
 FRAMES, FPS = 81, 24
+# Model families a file can be imported as: what it runs like, and its picture size.
+FAMILIES = {'Z-Image': (IMAGE,(1024,1024)), 'Wan 2.2 TI2V': (VIDEO,(832,480)),
+            'SD 1.x': (None,(512,512)), 'SDXL': (None,(1024,1024))}
+BUILTIN = len(CAT)
+IMPORTS = 'imported'
+
+def kind(index):
+    # IMAGE, VIDEO, or None for a complete Stable Diffusion checkpoint and the PyTorch models.
+    return FAMILIES[CAT[index]['family']][0] if index >= BUILTIN else index if index in (IMAGE,VIDEO) else None
+
+def dimensions(index):
+    return FAMILIES[CAT[index]['family']][1] if index >= BUILTIN else SIZES.get(index,(512,512))
+
+def load_imports():
+    # Each imported model is described by a small file beside it.
+    del CAT[BUILTIN:]
+    for path in sorted((ROOT/IMPORTS).glob('*.json')):
+        try:
+            row = json.loads(path.read_text(encoding='utf8'))
+            like,_ = FAMILIES[row['family']]
+            own = {row['file']: [int(row['size']),str(row['sha256']),'',IMPORTS]}
+            strict = row['strict'] is not False
+        except (ValueError,KeyError,TypeError):
+            continue
+        # The text encoder, decoder and safety check are shared with the built-in model.
+        shared = {n:f for n,f in CAT[like or IMAGE]['files'].items()
+                  if len(f)==4 and (like or n.startswith(('safety_checker/','feature_extractor/')))}
+        CAT.append(dict(name=Path(row['file']).stem,family=row['family'],strict=strict,imported=True,
+            video=like==VIDEO,repo='',revision=IMPORTS,license='Imported · '+row['family'],files={**own,**shared}))
 
 def deps(index):
     return [0, index] if index in MOTION else [index]
@@ -41,6 +70,8 @@ def remove(index):
         path = next(f[0] for f in files(index) if f[1].endswith('/'+name))
         if path not in keep:
             path.unlink(missing_ok=True)
+    if index >= BUILTIN:
+        (ROOT/IMPORTS/(next(iter(CAT[index]['files']))+'.json')).unlink(missing_ok=True)
 
 def check(cancel):
     if cancel.is_set():
@@ -114,7 +145,7 @@ def load_reference(raw, size):
     with Image.open(io.BytesIO(raw), formats=['JPEG','PNG']) as im:
         return ImageOps.fit(ImageOps.exif_transpose(im).convert('RGB'),size)
 
-def withheld(frames, status):
+def withheld(frames, status, strict=True):
     # The same checker as the older models, on every frame before anything is shown.
     import torch
     from diffusers.pipelines.stable_diffusion.safety_checker import StableDiffusionSafetyChecker
@@ -131,9 +162,20 @@ def withheld(frames, status):
             batch = frames[i:i+9]
             clip = pixels(batch,return_tensors='pt').pixel_values.to(device)
             _,flags = checker(images=np.zeros((len(batch),1,1,3),dtype=np.float32),clip_input=clip)
-            if len(flags)!=len(batch) or any(flags):
+            if len(flags)!=len(batch):
+                return True
+            if not strict and any(flags):
+                # Explicit results are allowed, but never together with the concepts the
+                # checker marks for special care, which cover minors.
+                seen = checker.visual_projection(checker.vision_model(clip)[1])
+                near = torch.nn.functional.cosine_similarity(seen[:,None],checker.special_care_embeds[None],dim=-1)
+                special = (near > checker.special_care_embeds_weights).any(1).tolist()
+                flags = [a and b for a,b in zip(flags,special)]
+            if any(flags):
                 return True
     return False
+
+LOG = ctypes.CFUNCTYPE(None,ctypes.c_int,ctypes.c_char_p,ctypes.c_void_p)
 
 class Progress(ctypes.Structure):
     _fields_ = [('stage',ctypes.c_char_p),('detail',ctypes.c_char_p),('unit',ctypes.c_char_p),
@@ -145,7 +187,11 @@ def compact_render(index, prompt, reference, status):
     c = ctypes
     engine = ROOT/'python'/'packages'/'stable-diffusion.cpp'
     paths = [str(f[0]) for f in files(index)]
-    model,text,vae = paths[:3]
+    like = kind(index)
+    if like is None:
+        weights = {'model_path':paths[0]}
+    else:
+        weights = {'diffusion_model_path':paths[0],'llm_path' if like==IMAGE else 't5xxl_path':paths[1],'vae_path':paths[2]}
     os.chdir(engine)  # It finds its GPU backends in the current folder.
     os.add_dll_directory(str(engine))
     lib = c.CDLL(str(engine/'stable-diffusion.dll'))
@@ -166,13 +212,12 @@ def compact_render(index, prompt, reference, status):
         for name,value in values.items():
             ok(setters[type(value)](opt,name.encode(),value.encode() if type(value) is str else value))
         return opt
-    log = c.CFUNCTYPE(None,c.c_int,key,ptr)(lambda *_:None)
+    log = LOG(lambda *_:None)
     api('sd_set_log_callback',None,ptr,ptr,c.c_bool)(log,None,False)
     # Leave memory for the desktop, as the other models do.
     budget = max(3.,min(free_memory()/1024-1.,6.))
     ctx = ptr()
-    ok(api('sd_ctx_create',c.c_int,ptr,ptr)(options('ctx',{'diffusion_model_path':model,
-        'llm_path' if index==IMAGE else 't5xxl_path':text,'vae_path':vae,'max_vram':f'{budget:.1f}',
+    ok(api('sd_ctx_create',c.c_int,ptr,ptr)(options('ctx',{**weights,'max_vram':f'{budget:.1f}',
         'params_backend':'cpu','run_once':True,'diffusion_flash_attn':True}),c.byref(ctx)))
     def progress(event, _):
         e = event.contents
@@ -182,16 +227,18 @@ def compact_render(index, prompt, reference, status):
             status(e.stage.decode(errors='replace').replace('_',' ').capitalize()+'…')
     report = c.CFUNCTYPE(None,c.POINTER(Progress),ptr)(progress)
     ok(api('sd_ctx_set_progress_callback',c.c_int,ptr,ptr,ptr,ptr)(ctx,report,None,None))
-    w,h = SIZES[index]
+    w,h = dimensions(index)
     args = {'prompt':prompt,'width':w,'height':h,'sample.guidance.txt_cfg':1.,'vae_tiling.enabled':True}
-    if index==IMAGE:
-        args['sample.steps'] = 8
+    if like!=VIDEO:
+        # shortcut: one setting per family, add controls if few-step checkpoints are wanted.
+        args.update({'sample.steps':8} if like==IMAGE else {'sample.steps':28,'sample.guidance.txt_cfg':6.,
+            'sample.method':'dpm++2m','sample.scheduler':'karras'})
         if reference:
-            args['strength'] = .85
+            args['strength'] = .85 if like==IMAGE else .6
     else:
         args.update({'sample.steps':3,'sample.method':'lcm','video_frames':FRAMES,'fps':FPS})
-    opt = options('img_gen' if index==IMAGE else 'vid_gen',args)
-    if index==VIDEO:
+    opt = options('vid_gen' if like==VIDEO else 'img_gen',args)
+    if like==VIDEO:
         # The schedule this three-step model was trained on.
         ok(api('sd_opt_set_floats',c.c_int,ptr,key,ptr,c.c_size_t)(opt,b'sample.sigmas',(c.c_float*4)(1,.757,.522,0),4))
     if reference:
@@ -199,7 +246,7 @@ def compact_render(index, prompt, reference, status):
         tensor = api('sd_tensor_create',ptr,c.c_int32,c.c_size_t,ptr,key,c.c_size_t)(1,3,(c.c_int64*3)(3,w,h),raw,len(raw))
         ok(api('sd_opt_set_tensor',c.c_int,ptr,key,ptr)(opt,b'init_image',tensor))
     result = ptr()
-    ok(api('sd_generate_image' if index==IMAGE else 'sd_generate_video',c.c_int,ptr,ptr,ptr)(ctx,opt,c.byref(result)))
+    ok(api('sd_generate_video' if like==VIDEO else 'sd_generate_image',c.c_int,ptr,ptr,ptr)(ctx,opt,c.byref(result)))
     count = api('sd_result_get_image_count',c.c_size_t,ptr)(result)
     image,data = api('sd_result_get_image',ptr,ptr,c.c_size_t),api('sd_tensor_data',ptr,ptr)
     bytes_ = api('sd_tensor_byte_size',c.c_size_t,ptr)
@@ -213,19 +260,75 @@ def compact_render(index, prompt, reference, status):
     api('sd_ctx_free',None,ptr)(ctx)
     return frames
 
+def identify(path):
+    # Read by the engine from the file's own header, before anything is copied.
+    engine = ROOT/'python'/'packages'/'stable-diffusion.cpp'
+    os.chdir(engine)
+    os.add_dll_directory(str(engine))
+    lib = ctypes.CDLL(str(engine/'stable-diffusion.dll'))
+    lib.sd_ctx_opt_create.restype = ctypes.c_void_p
+    lib.sd_get_model_version_name.restype = ctypes.c_char_p
+    log = LOG(lambda *_:None)  # Kept while the engine can still call it.
+    lib.sd_set_log_callback(log,None,ctypes.c_bool(False))
+    opt,ctx = ctypes.c_void_p(lib.sd_ctx_opt_create()),ctypes.c_void_p()
+    if lib.sd_opt_set_string(opt,b'model_path',str(path).encode()) or lib.sd_ctx_create(opt,ctypes.byref(ctx)):
+        return 'Unknown'
+    name = (lib.sd_get_model_version_name(ctx) or b'Unknown').decode()
+    lib.sd_ctx_free(ctx)
+    return name
+
+def import_model(source, strict, cancel, status):
+    source = Path(source)
+    # Only formats that hold plain weights. Pickled checkpoints can run code.
+    if source.suffix.lower() not in ('.gguf','.safetensors') or not source.is_file():
+        raise ValueError('Choose a .gguf or .safetensors model file')
+    status('Checking the model type…')
+    family = identify(source)
+    if family not in FAMILIES:
+        raise ValueError(f'This type is not supported ({family}). Use Z-Image, Wan 2.2 5B, SDXL or SD 1.5.')
+    home = ROOT/IMPORTS
+    home.mkdir(parents=True,exist_ok=True)
+    target,note = home/source.name,home/(source.name+'.json')
+    size = source.stat().st_size
+    if target.exists() and not target.samefile(source) and not note.exists():
+        target.unlink()  # Left by an import that did not finish.
+    if not target.exists():
+        try:
+            os.link(source,target)  # No second copy on the same drive.
+        except OSError:
+            if shutil.disk_usage(home).free < size+512*MB:
+                raise ValueError('Insufficient disk space')
+            status('Copying the model…')
+            shutil.copyfile(source,target)
+    elif target.stat().st_size != size:
+        raise ValueError('Another model has this file name. Rename the file or remove that model.')
+    status('Reading the model…')
+    with target.open('rb') as f:
+        sha = hashlib.file_digest(f,'sha256').hexdigest()
+    part = note.with_suffix('.tmp')
+    with part.open('w',encoding='utf8') as f:
+        json.dump(dict(file=source.name,family=family,size=size,sha256=sha,strict=strict),f)
+        f.flush()
+        os.fsync(f.fileno())  # A power cut must not leave an empty record.
+    part.replace(note)
+    load_imports()
+    index = next(i for i in range(BUILTIN,len(CAT)) if CAT[i]['name']==source.stem and source.name in CAT[i]['files'])
+    prepare(index,True,cancel,status)
+
 def render(index, prompt, reference, cancel, status):
-    if free_memory() < (5200 if index in MOTION or index==VIDEO else 4200):
+    if free_memory() < (5200 if index in MOTION or kind(index)==VIDEO else 4200):
         raise ValueError('Too little free VRAM. Wait for other GPU work to finish.')
     prepare(index,False,cancel,status)
-    if index in (IMAGE,VIDEO):
+    if index in (IMAGE,VIDEO) or index >= BUILTIN:
         status('Loading local components…')
         frames = compact_render(index,prompt,reference,status)
-        if withheld(frames,status):
-            raise ValueError(('Image' if index==IMAGE else 'Clip')+' withheld by safety check')
+        # Anything made from a supplied picture always gets the full check.
+        if withheld(frames,status,bool(reference) or CAT[index].get('strict',True)):
+            raise ValueError(('Clip' if kind(index)==VIDEO else 'Image')+' withheld by safety check')
         return frames
     free = free_memory()
     compact = index in MOTION and free < 6000
-    if free < (5200 if index in MOTION or index==VIDEO else 4200):
+    if free < (5200 if index in MOTION or kind(index)==VIDEO else 4200):
         raise ValueError("GPU memory changed. Try again later.")
     status('Loading local components…')
     import torch
@@ -419,7 +522,8 @@ def worker():
     op=msg["op"]
     i=msg["index"]
     length=msg["length"]
-    if not 0<=i<len(CAT) or not 0<=length<=24*MB:
+    load_imports()
+    if not 0<=i<len(CAT) or CAT[i]["name"]!=msg.get("name",CAT[i]["name"]) or not 0<=length<=24*MB:
         raise ValueError("Invalid request")
     raw=source.read(length)
     if len(raw)!=length:
@@ -442,15 +546,20 @@ def worker():
             free=free_memory()
         except Exception:
             free=None
-        send("info",ready=[installed(j) for j in range(len(CAT))],free=free)
+        send("info",ready=[installed(j) for j in range(len(CAT))],free=free,imported=len(CAT)-BUILTIN)
+        for c in CAT[BUILTIN:]:
+            send("model",**c)
     elif op=="install":
         prepare(i,True,cancel,status)
         send("done",text="Installed and verified")
+    elif op=="import":
+        import_model(msg["path"],msg["strict"] is not False,cancel,status)
+        send("done",text="Model imported")
     elif op=="remove":
         remove(i)
         send("done",text="Model removed")
     elif op in ("reference","generate"):
-        ref=load_reference(raw,SIZES.get(i,(512,512))) if raw else None
+        ref=load_reference(raw,dimensions(i)) if raw else None
         if op=="reference":
             if ref is None:
                 raise ValueError("Select an image")

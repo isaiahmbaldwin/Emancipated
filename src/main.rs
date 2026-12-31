@@ -106,6 +106,8 @@ fn free_shortcut(ctx: &Context) -> bool {
 mod agent_notes;
 mod bird;
 mod reader;
+#[cfg(test)]
+mod shots;
 mod streams;
 mod studio;
 mod talk;

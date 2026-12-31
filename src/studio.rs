@@ -12,8 +12,18 @@ use windows_sys::Win32::UI::Controls::Dialogs::*;
 use zeroize::Zeroizing;
 type Bytes = Zeroizing<Vec<u8>>;
 const MAX: usize = 24_000_000;
-fn select(owner: isize, export: Option<&str>) -> Option<PathBuf> {
+enum Pick {
+    Image,
+    Model,
+    Save(&'static str),
+}
+fn select(owner: isize, pick: Pick) -> Option<PathBuf> {
+    let export = match pick {
+        Pick::Save(ext) => Some(ext),
+        _ => None,
+    };
     let filter: Vec<_> = match export {
+        None if matches!(pick, Pick::Model) => "Model\0*.gguf;*.safetensors\0\0",
         None => "Image\0*.jpg;*.jpeg;*.png\0\0",
         Some("gif") => "Animated GIF\0*.gif\0\0",
         Some("mp4") => "MP4 video\0*.mp4\0\0",
@@ -78,7 +88,7 @@ impl Picture {
     }
 }
 enum Update {
-    Info(Value),
+    Info(Value, Vec<Value>),
     Status(String),
     Done(String),
     Error(String),
@@ -116,7 +126,20 @@ fn read_result(reader: &mut impl BufRead, tx: &mpsc::SyncSender<Update>) -> Opti
             "progress" => {
                 let _ = tx.try_send(Update::Status(text));
             }
-            "info" => return Some(Update::Info(v)),
+            "info" => {
+                // One line for each imported model follows.
+                let mut models = Vec::new();
+                for _ in 0..v["imported"].as_u64().unwrap_or(0).min(200) {
+                    let mut line = String::new();
+                    reader.by_ref().take(8192).read_line(&mut line).ok()?;
+                    let model: Value = serde_json::from_str(&line).ok()?;
+                    model["name"].as_str()?;
+                    model["license"].as_str()?;
+                    model["files"].as_object()?;
+                    models.push(model);
+                }
+                return Some(Update::Info(v, models));
+            }
             "done" => return Some(Update::Done(text)),
             "error" => return Some(Update::Error(text)),
             "media" => {
@@ -181,6 +204,10 @@ pub(super) struct Studio {
     root: PathBuf,
     details: bool,
     setup_retry: bool,
+    builtin: usize,
+    import: Option<PathBuf>,
+    strict: bool,
+    adding: Option<String>,
 }
 impl Drop for Studio {
     fn drop(&mut self) {
@@ -193,10 +220,45 @@ impl Studio {
     fn motion(&self) -> bool {
         matches!(self.index, 1 | 3)
     }
+    /// A finished result for the README pictures. Starts no worker.
+    #[cfg(test)]
+    pub fn staged(
+        index: usize,
+        prompt: &str,
+        rgba: Vec<u8>,
+        size: [usize; 2],
+        count: usize,
+    ) -> Self {
+        let mut st = Self::blank(PathBuf::new());
+        st.private = false;
+        st.index = index;
+        st.prompt = prompt.into();
+        st.info = json!({"ready": vec![true; st.cat.len()], "free": 6120});
+        st.status = "Ready · Export to save".into();
+        // One frame stands in for all of a clip.
+        let rgba = Zeroizing::new(rgba.repeat(count));
+        st.result = Some(Picture {
+            blob: Default::default(),
+            rgba,
+            size,
+            count,
+        });
+        st
+    }
+    fn video(&self, j: usize) -> bool {
+        self.cat[j]["video"].as_bool().unwrap_or(j % 2 == 1)
+    }
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
     pub fn new(root: PathBuf) -> Self {
+        let mut st = Self::blank(root);
+        if ready_runtime() {
+            st.run("inspect", None);
+        }
+        st
+    }
+    fn blank(root: PathBuf) -> Self {
         let mut st = Self {
             private: true,
             prompt: String::new(),
@@ -214,10 +276,12 @@ impl Studio {
             root,
             details: false,
             setup_retry: false,
+            builtin: 0,
+            import: None,
+            strict: true,
+            adding: None,
         };
-        if ready_runtime() {
-            st.run("inspect", None);
-        }
+        st.builtin = st.cat.len();
         st
     }
     pub fn clear(&mut self, ctx: &Context) {
@@ -274,7 +338,9 @@ impl Studio {
         // Keep the checked still in a zeroizing buffer between two sequential workers.
         // A blocked still or clip always terminates the request.
         let first = op == "generate" && self.motion() && input.is_empty();
-        let request=Zeroizing::new(json!({"index":if first {0}else{self.index},"op":op,"length":input.len(),"prompt":if op=="generate"{self.prompt.as_str()}else{""}}).to_string());
+        let index = if first { 0 } else { self.index };
+        let path = self.import.as_ref().map(|p| p.to_string_lossy());
+        let request=Zeroizing::new(json!({"index":index,"name":self.cat[index]["name"],"path":path,"strict":self.strict,"op":op,"length":input.len(),"prompt":if op=="generate"{self.prompt.as_str()}else{""}}).to_string());
         let op = if first { "keyframe" } else { op };
         std::thread::spawn(move || {
             let response = if op == "runtime"
@@ -339,12 +405,21 @@ impl Studio {
                 self.setup_retry = matches!(op, "runtime" | "dependencies");
                 self.status = t;
             }
-            Update::Info(v) => {
+            Update::Info(v, models) => {
+                let name = self.cat[self.index]["name"].clone();
+                self.cat.truncate(self.builtin);
+                self.cat.extend(models);
+                // Show a model that was just added, and leave one that was removed.
+                let added = self.adding.take();
+                self.index = (0..self.cat.len())
+                    .find(|&j| added.as_ref().is_some_and(|n| self.cat[j]["name"] == *n))
+                    .or_else(|| (0..self.cat.len()).find(|&j| self.cat[j]["name"] == name))
+                    .unwrap_or(4);
                 self.info = v;
                 self.setup_retry = false;
                 self.status = "Private runtime ready".into();
                 if std::mem::take(&mut self.preparing) {
-                    let min = if self.index % 2 == 1 { 5200 } else { 4200 };
+                    let min = if self.video(self.index) { 5200 } else { 4200 };
                     if self.info["ready"][self.index].as_bool() != Some(true) {
                         self.status = "Model verification failed. Retry installation.".into();
                     } else if self.info["free"].as_u64().is_some_and(|v| v >= min) {
@@ -464,7 +539,7 @@ impl Studio {
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().interact_size.y = 36.;
-                let mut mode = self.index % 2;
+                let mut mode = self.video(self.index) as usize;
                 let (track, _) = ui.allocate_exact_size(vec2(158., 36.), Sense::hover());
                 segments(
                     ui,
@@ -475,14 +550,18 @@ impl Studio {
                     !busy,
                     c,
                 );
-                if mode != self.index % 2 {
+                if mode != self.video(self.index) as usize {
                     self.index = 4 + mode;
                 }
                 ComboBox::from_id_salt("media-model")
                     .width(255.)
                     .selected_text(self.cat[self.index]["name"].as_str().unwrap())
                     .show_ui(ui, |ui| {
-                        for j in (self.index % 2..self.cat.len()).step_by(2) {
+                        let video = self.video(self.index);
+                        for j in (0..self.cat.len())
+                            .filter(|&j| self.video(j) == video)
+                            .collect::<Vec<_>>()
+                        {
                             ui.selectable_value(
                                 &mut self.index,
                                 j,
@@ -499,7 +578,7 @@ impl Studio {
             self.clear(&ctx);
         }
         let i = self.index;
-        let video = i % 2 == 1;
+        let video = self.video(i);
         let motion = self.motion();
         let indices = if motion { vec![0, i] } else { vec![i] };
         let size: u64 = indices
@@ -513,6 +592,8 @@ impl Studio {
         let dims = match i {
             4 => "1024 × 1024",
             5 => "832 × 480 · 3 seconds",
+            _ if i >= self.builtin && video => "832 × 480 · 3 seconds",
+            _ if i >= self.builtin && self.cat[i]["family"] != "SD 1.x" => "1024 × 1024",
             _ if video => "384 × 256 · 8 frames",
             _ => "512 × 512",
         };
@@ -534,18 +615,26 @@ impl Studio {
                 .show(ui, |ui| {
                     for j in indices {
                         let m = &self.cat[j];
-                        ui.label(format!(
-                            "https://huggingface.co/{}/tree/{}",
-                            m["repo"].as_str().unwrap(),
-                            m["revision"].as_str().unwrap()
-                        ));
+                        if j < self.builtin {
+                            ui.label(format!(
+                                "https://huggingface.co/{}/tree/{}",
+                                m["repo"].as_str().unwrap(),
+                                m["revision"].as_str().unwrap()
+                            ));
+                        } else {
+                            ui.label(if m["strict"] == false {
+                                "Imported from a file. Explicit results are allowed."
+                            } else {
+                                "Imported from a file. Explicit results are withheld."
+                            });
+                        }
                         for (path, entry) in m["files"].as_object().unwrap() {
                             ui.label(format!(
                                 "{path}   ·   {} bytes\nSHA-256 {}",
                                 entry[0],
                                 entry[1].as_str().unwrap()
                             ));
-                            if let Some(repo) = entry[2].as_str() {
+                            if let Some(repo) = entry[2].as_str().filter(|r| !r.is_empty()) {
                                 ui.label(format!("From https://huggingface.co/{repo}"));
                             }
                         }
@@ -605,6 +694,16 @@ impl Studio {
                 {
                     self.confirm = Some(if ready { "remove" } else { "install" });
                 }
+                if ui
+                    .add_enabled(!busy, Button::new("Import model"))
+                    .on_hover_text("Z-Image, Wan 2.2 5B, SDXL or SD 1.5, as .gguf or .safetensors")
+                    .clicked()
+                    && let Some(path) = select(owner, Pick::Model)
+                {
+                    self.import = Some(path);
+                    self.strict = true;
+                    self.confirm = Some("import");
+                }
                 if ui.add_enabled(!busy, Button::new("Refresh")).clicked() {
                     self.run("inspect", None);
                 }
@@ -630,9 +729,27 @@ impl Studio {
             }
         });
         if let Some(action) = self.confirm {
-            ui.label(match action{"prepare"=>"Set up missing runtime packages and selected model files, then generate locally? Review the sizes and licenses above. Downloads from Python.org, PyPI, PyTorch, GitHub and Hugging Face receive no prompt or image.","runtime"=>"Download the private runtime from Python.org, PyPI, PyTorch and GitHub? No changes to PATH.","remove" if i==0=>"Removing the shared base also disables both motion adapters.","remove"=>"Remove the selected model files?",_=>"Review Model files and the license terms before downloading from Hugging Face. No prompts or images are sent."});
+            if action == "import" {
+                let name = self.import.as_ref().and_then(|p| p.file_name());
+                ui.label(format!(
+                    "Import {}?",
+                    name.unwrap_or_default().to_string_lossy()
+                ));
+                ui.checkbox(&mut self.strict, "Withhold explicit results");
+                if !self.strict {
+                    ui.label("For adults only. Sexual content that looks like it involves a minor is still withheld, and so is anything explicit made from a reference image.");
+                }
+            }
+            ui.label(match action{"import"=>"Use files from sources you trust. The original file stays where it is. Missing shared parts are downloaded from Hugging Face.","remove" if i>=self.builtin=>"Remove this model from Studio? The file you imported stays where it was.","prepare"=>"Set up missing runtime packages and selected model files, then generate locally? Review the sizes and licenses above. Downloads from Python.org, PyPI, PyTorch, GitHub and Hugging Face receive no prompt or image.","runtime"=>"Download the private runtime from Python.org, PyPI, PyTorch and GitHub? No changes to PATH.","remove" if i==0=>"Removing the shared base also disables both motion adapters.","remove"=>"Remove the selected model files?",_=>"Review Model files and the license terms before downloading from Hugging Face. No prompts or images are sent."});
             ui.horizontal(|ui| {
                 if ui.button("Confirm").clicked() {
+                    if action == "import" {
+                        self.adding = self
+                            .import
+                            .as_ref()
+                            .and_then(|p| p.file_stem())
+                            .map(|n| n.to_string_lossy().into_owned());
+                    }
                     if action == "prepare" {
                         self.preparing = true;
                         self.run(if installed { "install" } else { "runtime" }, None);
@@ -684,7 +801,7 @@ impl Studio {
                 if ui
                     .add_enabled(installed && !busy, Button::new("Reference image"))
                     .clicked()
-                    && let Some(path) = select(owner, None)
+                    && let Some(path) = select(owner, Pick::Image)
                 {
                     let bytes = std::fs::File::open(path).and_then(|file| {
                         let mut b = Zeroizing::new(Vec::new());
@@ -728,7 +845,7 @@ impl Studio {
                 }
                 if let Some(pic) = &self.result
                     && ui.add_enabled(!busy, Button::new("Export")).clicked()
-                    && let Some(path) = select(owner, Some(pic.ext()))
+                    && let Some(path) = select(owner, Pick::Save(pic.ext()))
                 {
                     let ext = pic.ext();
                     self.status = if path
