@@ -149,7 +149,16 @@ impl Voice {
                 let _ = out.send(e);
                 wake();
             };
-            let hear: Hear = Arc::new(move |pcm, wanted| transcribe(&exe, &whisper, pcm, wanted));
+            let hear: Hear = Arc::new(move |pcm, wanted| {
+                if matches!(mode, Mode::Freebird | Mode::Conversation)
+                    && pcm.len() <= RATE as usize * 5
+                    && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 12)
+                {
+                    decode_speech(&exe, &whisper, pcm, wanted, false, "4")
+                } else {
+                    transcribe(&exe, &whisper, pcm, wanted)
+                }
+            });
             let maker = Maker::start(
                 runtime,
                 (!matches!(mode, Mode::Dictate | Mode::Freebird | Mode::Conversation))
@@ -347,7 +356,7 @@ fn session(
             }
             sampled = 0;
             shared.partial.lock().unwrap().clear();
-        } else if mode != Mode::Conversation
+        } else if !matches!(mode, Mode::Conversation | Mode::Freebird)
             && free
             && guess.is_none()
             && pending.load(Ordering::Relaxed) == 0
@@ -362,11 +371,9 @@ fn session(
                 }
                 preview = None;
             }
-            let interval = if mode == Mode::Freebird && sampled == 0 {
-                RATE as usize * 6 / 5
-            } else {
-                RATE as usize * 2
-            };
+            // Freebird never displays partial transcripts. Reserve its CPU time
+            // for the cancellable decode started at the first pause.
+            let interval = RATE as usize * 2;
             if preview.is_none() && clip.len() >= sampled + interval {
                 sampled = clip.len();
                 let pcm =
@@ -1291,7 +1298,7 @@ fn transcribe(
     pcm: &[i16],
     wanted: &dyn Fn() -> bool,
 ) -> Result<Option<String>, String> {
-    decode_speech(exe, model, pcm, wanted, false)
+    decode_speech(exe, model, pcm, wanted, false, "2")
 }
 fn decode_speech(
     exe: &Path,
@@ -1299,6 +1306,7 @@ fn decode_speech(
     pcm: &[i16],
     wanted: &dyn Fn() -> bool,
     baseline: bool,
+    threads: &str,
 ) -> Result<Option<String>, String> {
     let fail = |e: std::io::Error| format!("Speech recognition failed: {e}");
     // Too little encoder context clips the final noun of short commands.
@@ -1309,7 +1317,7 @@ fn decode_speech(
         .arg(model)
         .arg("-ac")
         .arg(context.to_string())
-        .args(["-ng", "-t", "2", "-nt", "-np", "-sns", "-otxt", "-of", "-"]);
+        .args(["-ng", "-t", threads, "-nt", "-np", "-sns", "-otxt", "-of", "-"]);
     if !baseline {
         command.args(["-nf", "-bs", "2", "-bo", "2"]);
     }
@@ -1988,6 +1996,7 @@ for x in sys.stdin:
                 &pcm,
                 &|| true,
                 baseline,
+                "2",
             )
             .unwrap()
             .unwrap_or_default();

@@ -1780,6 +1780,8 @@ impl App {
             &self.notice
         } else if chat && busy {
             "Replying…"
+        } else if self.mic.as_ref().is_some_and(|m| m.state() == State::Decoding) {
+            "Checking speech…"
         } else if chat && mic {
             "Listening · local chat"
         } else if chat {
