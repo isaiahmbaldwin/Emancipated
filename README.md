@@ -90,6 +90,14 @@ On Windows 11 x64 choose **Set up runtime** in Studio, or enter a prompt and cho
 
 ## Freebird
 
+**Hands-free local chat** is off by default. In **Settings → Voice**, choose an installed local voice model and enable **Hands-free local chat when I open Freebird**. Opening Freebird from the sidebar or pressing Alt+B then starts the microphone. The setting persists. App startup alone never starts listening. Click the bird to end the session and return to setup. Turn off hands-free chat there for desktop mode.
+
+Hands-free chat uses local Whisper recognition at pauses, then sends each completed phrase directly to the selected local text model. No Send click is needed. No transcript is displayed in the composer. Short replies stream into the Freebird card. The microphone ignores input during the response. Tap the microphone to stop listening, use Stop or Esc to cancel, or close the pill to end the session. The last two exchanges stay in session memory for follow-up questions. No chat log, speech playback, cloud connection, screen access or desktop action is part of hands-free chat. Nearby speech can still trigger a question. Mute in shared spaces.
+
+The separate **Window reader** uses a Windows Graphics Capture frame stream for one explicitly selected window. It retains only the latest OCR result and skips duplicate frames. Pause or Stop ends capture. Only **Ask local** sends the current extracted text to a local model. No raw video is sent to the model.
+
+### Desktop mode with hands-free chat off
+
 Freebird uses local Whisper speech recognition with partial transcripts. **Settings → Voice** can suggest Brave for “open brace”, “start brace” or “launch brace”. This switch defaults to off. While idle, exact spoken launch requests for Brave, Notepad or Calculator display a confirmation locally. Choose Open to request a standard Windows installation or Cancel to discard. A missing application produces an error. Freebird cannot start in incognito.
 
 **Freebird** in the sidebar or **Alt+B** in the focused window opens setup. Hold Alt to see shortcuts. Choose a provider and click **Start session** for a floating bar with the microphone off by default. You can opt into microphone use for that session in setup. Stop cancels the current task. Closing the bar restores your draft. Type or say a task and it works in your real apps: it looks at the screen, uses the mouse and keyboard, opens apps and sites, reads and writes files, and runs commands. Actions start as soon as the model has written each one. Keep talking while it works, and what you add is done next. It never speaks. It shows, tells and asks with arrows, circles and notes drawn on the screen.

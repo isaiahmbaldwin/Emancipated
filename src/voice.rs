@@ -97,6 +97,7 @@ pub enum Mode {
     // Hands-free, but only listens: speech for a text box or Freebird.
     Dictate,
     Freebird,
+    Conversation,
     // Speaks without opening the microphone, for voice previews.
     SpeakOnly,
 }
@@ -151,7 +152,8 @@ impl Voice {
             let hear: Hear = Arc::new(move |pcm, wanted| transcribe(&exe, &whisper, pcm, wanted));
             let maker = Maker::start(
                 runtime,
-                (!matches!(mode, Mode::Dictate | Mode::Freebird)).then_some(kokoro),
+                (!matches!(mode, Mode::Dictate | Mode::Freebird | Mode::Conversation))
+                    .then_some(kokoro),
             );
             if let Err(e) = session(mode, cmds, &status, hear, maker, send.clone()) {
                 send(Event::Error(e));
@@ -221,9 +223,12 @@ fn session(
     } else {
         Some(Ear::open()?)
     };
-    let free = matches!(mode, Mode::HandsFree | Mode::Dictate | Mode::Freebird);
+    let free = matches!(
+        mode,
+        Mode::HandsFree | Mode::Dictate | Mode::Freebird | Mode::Conversation
+    );
     let mut vad = Vad::default();
-    if mode == Mode::Freebird {
+    if matches!(mode, Mode::Freebird | Mode::Conversation) {
         vad.lull = 6;
     }
     let mut clip = Zeroizing::new(Vec::<i16>::new());
@@ -235,7 +240,7 @@ fn session(
     let mut sampled = 0usize;
     let mut guess: Option<Guess> = None;
     let mut last: Option<std::thread::JoinHandle<()>> = None;
-    let mut ready = matches!(mode, Mode::Dictate | Mode::Freebird);
+    let mut ready = matches!(mode, Mode::Dictate | Mode::Freebird | Mode::Conversation);
     let mut turn = 0; // speech made for an earlier turn is thrown away
     let (mut held, mut muted, mut finishing) = (false, false, false);
     let mut tail = 0; // frames still recorded after push-to-talk is released
@@ -258,6 +263,10 @@ fn session(
                 Ok(Cmd::Hush) => hush = true,
                 Ok(Cmd::Mute(on)) => {
                     muted = on;
+                    current.fetch_add(1, Ordering::Relaxed);
+                    preview = None;
+                    sampled = 0;
+                    shared.partial.lock().unwrap().clear();
                     vad.rest();
                     guess = None;
                     clip.clear();
@@ -338,7 +347,11 @@ fn session(
             }
             sampled = 0;
             shared.partial.lock().unwrap().clear();
-        } else if free && guess.is_none() && pending.load(Ordering::Relaxed) == 0 {
+        } else if mode != Mode::Conversation
+            && free
+            && guess.is_none()
+            && pending.load(Ordering::Relaxed) == 0
+        {
             if let Some((epoch, rx)) = &preview
                 && let Ok(value) = rx.try_recv()
             {
@@ -481,9 +494,11 @@ fn patience(words: &str, mode: Mode) -> u32 {
     let word = end.rsplit(' ').next().unwrap_or("").to_lowercase();
     if words.ends_with(['-', ',', '…']) || words.ends_with("...") || OPEN.contains(&&*word) {
         65
-    } else if mode == Mode::Freebird && words.ends_with(['.', '!', '?']) {
+    } else if matches!(mode, Mode::Freebird | Mode::Conversation)
+        && words.ends_with(['.', '!', '?'])
+    {
         21
-    } else if matches!(mode, Mode::Dictate | Mode::Freebird) {
+    } else if matches!(mode, Mode::Dictate | Mode::Freebird | Mode::Conversation) {
         30
     } else {
         18
@@ -2076,4 +2091,23 @@ for x in sys.stdin:
     }
     assert_eq!(undo, n);
     assert_eq!(wrong, 0);
+}
+
+pub fn ambient(input: &str) -> bool {
+    let words = input
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .to_ascii_lowercase();
+    words.is_empty()
+        || matches!(
+            words.as_str(),
+            "um" | "uh"
+                | "hmm"
+                | "mm"
+                | "mm-hmm"
+                | "uh-huh"
+                | "you"
+                | "thank you for watching"
+                | "thanks for watching"
+        )
 }

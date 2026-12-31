@@ -117,7 +117,7 @@ impl App {
         let label = self.model_name(model);
         let owner = self.owner;
         let read = &mut self.reader;
-        ui.label("Read one visible window locally. Windows OCR extracts text, not graphics. Only Ask local sends the latest text to the selected local model. No actions or cloud sharing.");
+        ui.label("Live window feed · Windows OCR reads visible text locally. Ask local shares only the latest text with your local model. No cloud or desktop actions.");
         if read.running.as_ref().is_some_and(|(_, h)| h.is_finished()) {
             let (ring, h) = read.running.take().unwrap();
             read.notice = match h.join() {
@@ -192,7 +192,7 @@ impl App {
                     let _ = out.send(reply.unwrap_or_else(|_| "Summary unavailable.".into()));
                 });
             }
-            ui.ctx().request_repaint_after(Duration::from_millis(120));
+            ui.ctx().request_repaint_after(Duration::from_millis(60));
         } else {
             ui.label(&read.notice);
             if let Some(t) = &read.selected {

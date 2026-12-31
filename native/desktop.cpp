@@ -89,17 +89,17 @@ void render(HWND h) {
     Bitmap probe(1, 1, PixelFormat32bppPARGB);
     Graphics ruler(&probe);
     FontFamily family(L"Segoe UI");
-    Font label(&family, 17 * z, FontStyleBold, UnitPixel), body(&family, 21 * z, FontStyleRegular, UnitPixel), head(&family, 13 * z, FontStyleBold, UnitPixel);
+    Font label(&family, 17 * z, FontStyleBold, UnitPixel), body(&family, 16 * z, FontStyleRegular, UnitPixel), head(&family, 12 * z, FontStyleBold, UnitPixel);
     struct Placed { RectF text, all; };
     std::vector<Placed> placed;
     RectF whole;
     for (auto &s : shapes) {
         Placed p;
         const bool card = s.kind >= 3;
-        if (!s.text.empty()) ruler.MeasureString(s.text.c_str(), -1, card ? &body : &label, RectF(0, 0, (card ? 620 : 420) * z, 2000), &p.text);
+        if (!s.text.empty()) ruler.MeasureString(s.text.c_str(), -1, card ? &body : &label, RectF(0, 0, (card ? 490 : 420) * z, 2000), &p.text);
         if (card) {
-            const float w = std::max(p.text.Width, 200 * z) + 44 * z, t = p.text.Height + (s.kind == 4 ? 52 : 30) * z;
-            p.all = RectF((mi.rcWork.left + mi.rcWork.right - w) / 2, mi.rcWork.top + 70 * z, w, t);
+            const float w = std::max(p.text.Width, 240 * z) + 36 * z, t = p.text.Height + 48 * z;
+            p.all = RectF((mi.rcWork.left + mi.rcWork.right - w) / 2, mi.rcWork.top + 108 * z, w, t);
         } else {
             const int r = s.kind == 0 ? s.tx : 0;
             const float l = static_cast<float>(std::min(s.x, r ? s.x - r : s.tx)), t = static_cast<float>(std::min(s.y, r ? s.y - r : s.ty));
@@ -140,14 +140,25 @@ void render(HWND h) {
                 SolidBrush ink(color), dark(Color(255, 12, 12, 15)), page(Color(245, 18, 18, 22)), white(Color(255, 244, 242, 238));
                 Pen halo(Color(150, 0, 0, 0), 9 * z), pen(color, 5 * z);
                 if (s.kind >= 3) {
-                    g.FillRectangle(&page, p.all);
-                    g.FillRectangle(&ink, p.all.X, p.all.Y, 5 * z, p.all.Height);
-                    float y = p.all.Y + 14 * z;
-                    if (s.kind == 4) {
-                        g.DrawString(L"FREEBIRD ASKS", -1, &head, PointF(p.all.X + 21 * z, y), &ink);
-                        y += 23 * z;
-                    }
-                    g.DrawString(s.text.c_str(), -1, &body, RectF(p.all.X + 20 * z, y, p.text.Width + 4, p.text.Height + 4), nullptr, &white);
+                    const bool light = (s.color & 0x01000000u) != 0;
+                    const float d = 32 * z;
+                    auto &r = p.all;
+                    GraphicsPath tile;
+                    tile.AddArc(r.X, r.Y, d, d, 180.f, 90.f);
+                    tile.AddArc(r.GetRight()-d, r.Y, d, d, 270.f, 90.f);
+                    tile.AddArc(r.GetRight()-d, r.GetBottom()-d, d, d, 0.f, 90.f);
+                    tile.AddArc(r.X, r.GetBottom()-d, d, d, 90.f, 90.f);
+                    tile.CloseFigure();
+                    SolidBrush glass(light ? Color(248,250,249,254) : Color(246,27,25,35));
+                    SolidBrush purple(light ? Color(255,93,46,174) : Color(255,200,165,255));
+                    Pen edge(light ? Color(145,153,133,184) : Color(132,123,105,150), z);
+                    g.FillPath(&glass, &tile);
+                    g.DrawPath(&edge, &tile);
+                    g.FillEllipse(&purple, r.X+17*z, r.Y+16*z, 6*z, 6*z);
+                    g.DrawString(s.kind==4 ? L"Freebird asks" : L"Freebird", -1, &head,
+                        PointF(r.X+28*z,r.Y+11*z), &purple);
+                    g.DrawString(s.text.c_str(), -1, &body, RectF(r.X+15*z, r.Y+33*z,
+                        r.Width-28*z, p.text.Height+4*z), nullptr, light ? &dark : &white);
                     continue;
                 }
                 for (Pen *line : {&halo, &pen}) {

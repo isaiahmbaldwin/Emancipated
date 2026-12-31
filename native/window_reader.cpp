@@ -64,7 +64,9 @@ extern "C" int reader_run(HWND w,DWORD pid,HWND owner,void* state,
         if(!alive(state))return 0;
         session.StartCapture();
         // A small foreground window is cheap. Back off for static and larger surfaces.
-        const unsigned active=size.Width*size.Height<=1280*900 ? 160u : 400u;
+        const bool smallFrame=size.Width*size.Height<=1280*900;
+        const unsigned active=smallFrame ? 80u : 400u;
+        const unsigned idle=smallFrame ? 480u : 1600u;
         unsigned delay=40;
         uint64_t prior=0;
         while(alive(state)&&IsWindowVisible(owner)&&!IsIconic(owner)&&IsWindowVisible(w)&&!IsIconic(w)){
@@ -98,9 +100,9 @@ extern "C" int reader_run(HWND w,DWORD pid,HWND owner,void* state,
                     auto text=ocr.RecognizeAsync(bmp).get().Text();
                     if(alive(state))update(state,text.c_str(),static_cast<unsigned>(GetTickCount64()-start));
                     delay=active;
-                }else delay=std::min(1600u,delay+200);
+                }else delay=std::min(idle,delay+(smallFrame?80u:200u));
                 bmp.Close();
-            }else if(prior){delay=std::min(1600u,delay+200);}
+            }else if(prior){delay=std::min(idle,delay+(smallFrame?80u:200u));}
             for(unsigned ms=0;ms<delay&&alive(state);ms+=40)Sleep(40);
         }
         session.Close();pool.Close();return 0;

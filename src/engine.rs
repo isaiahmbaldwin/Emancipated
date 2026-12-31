@@ -293,6 +293,11 @@ pub fn worker(
                     }),
                     Err(e) => Err(e.clone()),
                 };
+                if !job.keep
+                    && let Ok(e) = &mut engine
+                {
+                    e.forget();
+                }
                 let _ = d.out.send(Err(whole));
                 continue;
             }

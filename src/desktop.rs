@@ -170,6 +170,10 @@ pub fn step_back() {
 pub fn open(target: &str) -> bool {
     unsafe { desk_open(wide(target).as_ptr()) }
 }
+static LIGHT_CARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn light_cards(light: bool) {
+    LIGHT_CARD.store(light, std::sync::atomic::Ordering::Relaxed);
+}
 const ORANGE: u32 = 0x00ff_7a1a;
 /// Circle a point on screen for a moment. Clicks go through it.
 pub fn mark((x, y): (i32, i32), r: i32, ms: i32) {
@@ -196,7 +200,23 @@ pub fn draw(kind: Draw, from: (i32, i32), to: (i32, i32), text: &str) {
     };
     let text = wide(&text.replace("**", ""));
     let (kind, r) = (kind as i32, to);
-    unsafe { desk_draw(kind, from.0, from.1, r.0, r.1, ms, ORANGE, text.as_ptr()) }
+    let theme = if LIGHT_CARD.load(std::sync::atomic::Ordering::Relaxed) {
+        0x0100_0000
+    } else {
+        0
+    };
+    unsafe {
+        desk_draw(
+            kind,
+            from.0,
+            from.1,
+            r.0,
+            r.1,
+            ms,
+            ORANGE | theme,
+            text.as_ptr(),
+        )
+    }
 }
 /// A message on the screen that goes away by itself.
 pub fn note(text: &str) {
