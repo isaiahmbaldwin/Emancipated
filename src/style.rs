@@ -197,8 +197,12 @@ pub fn apply_theme(ctx: &Context, light: bool, accent: Color32) {
         b.bg_stroke = Stroke::new(1.0_f32, c.edge);
         b.fg_stroke = Stroke::new(1.0_f32, c.ink);
     }
-    w.hovered.bg_stroke = Stroke::new(1.0_f32, c.accent);
-    w.hovered.weak_bg_fill = c.soft;
+    for b in [&mut w.hovered, &mut w.active, &mut w.open] {
+        b.bg_stroke = Stroke::new(1.0_f32, c.accent);
+        b.weak_bg_fill = c.soft.lerp_to_gamma(c.accent, 0.08);
+    }
+    w.active.weak_bg_fill = c.soft.lerp_to_gamma(c.accent, 0.16);
+    v.hyperlink_color = c.accent;
     s.spacing.button_padding = vec2(13., 8.);
     s.spacing.item_spacing = vec2(8., 8.);
     s.text_styles
@@ -268,7 +272,7 @@ pub fn option(ui: &mut Ui, on: bool, name: &str, detail: &str, c: Palette) -> bo
     let hit = out.response.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     hit.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, on, name));
     if hit.hovered() || hit.has_focus() {
-        ui.painter().rect_stroke(hit.rect, 13, Stroke::new(1.0_f32, if hit.has_focus() { c.accent } else { c.dim }), StrokeKind::Inside);
+        ui.painter().rect_stroke(hit.rect, 13, Stroke::new(1.0_f32, c.accent), StrokeKind::Inside);
     }
     hit.clicked()
 }

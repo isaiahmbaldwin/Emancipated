@@ -2162,17 +2162,20 @@ impl App {
         let settings = rect(x + 10., r.bottom() - 52., w - 20., 40.);
         let hit = mouse(ui, "settings", settings);
         hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Settings"));
-        let ink = if hit.hovered() || hit.has_focus() {
-            p.rect_filled(settings, 13, c.soft.lerp_to_gamma(c.iris, 0.08));
+        let ink = if hit.hovered() || hit.has_focus() || hit.is_pointer_button_down_on()
+            || self.dialog == Some(Dialog::Settings)
+        {
+            let tint = if hit.is_pointer_button_down_on() { 0.18 } else { 0.08 };
+            p.rect_filled(settings, 13, c.soft.lerp_to_gamma(c.accent, tint));
             if hit.has_focus() {
                 p.rect_stroke(
                     settings,
                     13,
-                    Stroke::new(1.0_f32, c.iris),
+                    Stroke::new(1.0_f32, c.accent),
                     StrokeKind::Inside,
                 );
             }
-            c.iris
+            c.accent
         } else {
             c.ink
         };
@@ -2432,7 +2435,8 @@ impl App {
             let area = Rect::from_center_size(center, vec2(40., 40.));
             let disabled = i == 2 && (private || self.studio.is_some())
                 || i < 3 && self.studio.as_ref().is_some_and(|s| s.busy());
-            let active = i == 1 && self.studio.is_some()
+            let active = i == 3 && self.dialog == Some(Dialog::Settings)
+                || i == 1 && self.studio.is_some()
                 || i == 0 && self.studio.is_none() && self.active.is_none();
             let hit = mouse(ui, ("rail", i), area).on_hover_text(if disabled {
                 "Unavailable during this session"
@@ -2464,7 +2468,7 @@ impl App {
                 icon,
                 if disabled {
                     c.dim
-                } else if active || hit.hovered() {
+                } else if active || hit.hovered() || hit.has_focus() {
                     c.accent
                 } else {
                     c.ink
@@ -3848,7 +3852,7 @@ impl App {
                 hit.widget_info(||WidgetInfo::labeled(WidgetType::Button,true,label));
                 let selected=self.settings_tab==tab;
                 if selected||hit.hovered()||hit.has_focus(){ui.painter().rect_filled(r,11,if selected{c.pick.gamma_multiply(0.14)}else{c.soft});if hit.has_focus(){ui.painter().rect_stroke(r,11,Stroke::new(1.0_f32,c.accent),StrokeKind::Inside);}}
-                let color=if selected||hit.has_focus(){c.accent}else{c.ink};
+                let color=if selected||hit.has_focus()||hit.hovered()||hit.is_pointer_button_down_on(){c.accent}else{c.ink};
                 glyph(ui.painter(),r.left_center()+vec2(19.,0.),icon,color);
                 ink_text(ui.painter(),r.left_center()+vec2(38.,0.),Align2::LEFT_CENTER,label,ui_font(14.),color);
                 if hit.on_hover_cursor(CursorIcon::PointingHand).clicked(){self.settings_tab=tab;}
@@ -3925,7 +3929,7 @@ self.connections(ui,c);}
                             if let Some((heard,_))=line.split_once('|'){
                                 let shown=voice::correct(heard.trim(),&self.dict_edit,false);
                                 let spoken=voice::correct(&shown,&self.dict_edit,true);
-                                ui.label(text(format!("{} → {shown} → {spoken}",heard.trim()),13.,c.iris));
+                                ui.label(text(format!("{} → {shown} → {spoken}",heard.trim()),13.,c.accent));
                             }
                         }
                         ui.add_space(4.);ui.label(text("Local examples · topic => preference or successful steps",14.,c.ink).font(ui_font(14.)));
@@ -4719,6 +4723,10 @@ impl eframe::App for App {
             self.stop_voice();
             return;
         }
+        // Keep native widgets in sync when entering or leaving a private Studio session.
+        if ctx.style().visuals.selection.stroke.color != self.pal().accent {
+            apply_theme(ctx, self.data.light, self.pal().accent);
+        }
         if self.data.follow_system {
             if let Some(theme) = ctx.input(|i| i.raw.system_theme)
                 && self.data.light != (theme == Theme::Light)
@@ -4733,7 +4741,9 @@ impl eframe::App for App {
                 Ok(Reply::Status(_)) => {
                     self.preparing = None;
                     self.notice.clear();
-                    self.studio = Some(studio::Studio::new(self.root.clone()));
+                    let mut studio = studio::Studio::new(self.root.clone());
+                    studio.private = self.private.is_some();
+                    self.studio = Some(studio);
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
                 _ => {
@@ -4848,7 +4858,7 @@ impl eframe::App for App {
             ctx.output_mut(|o| o.commands.clear());
         }
         // Freebird must not see its own bar while it works.
-        let exclude = exclude || self.free.as_ref().is_some_and(|f| f.busy && !f.asking);
+        let exclude = exclude || self.studio.is_some() || self.free.as_ref().is_some_and(|f| f.busy && !f.asking);
         if exclude != self.capture_excluded
             && let Ok(window) = frame.window_handle()
             && let RawWindowHandle::Win32(handle) = window.as_raw()
