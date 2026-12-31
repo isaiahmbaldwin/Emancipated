@@ -6,7 +6,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/mark.rs");
     cc::Build::new()
         .cpp(true)
-        .flag("/std:c++17")
+        .flag("/std:c++20")
         .flag("/EHsc")
         .include("native/include")
         .file("native/bridge.cpp")

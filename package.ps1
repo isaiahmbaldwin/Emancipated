@@ -1,4 +1,4 @@
-# Release packaging, after cargo build --release --locked in a licensed VS 2022 environment.
+# Release packaging, after cargo build --release --locked in a licensed Visual Studio environment.
 param([string]$Output='dist\packages')
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
@@ -12,10 +12,11 @@ $studio=New-Item -ItemType Directory -Path "$stage\studio"
 Copy-Item -LiteralPath studio/studio.py,studio/prepare-runtime.ps1,studio/runtime.json,studio/weights.json -Destination $studio
 # Only the release runtime folders on Microsoft's redistribution list.
 $vswhere=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
-$install=& $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-if(!$install){throw 'VS 2022 release redistributables required on the build machine'}
-$vc=Get-ChildItem "$install\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT\msvcp140.dll"|Sort-Object FullName -Descending|Select-Object -First 1
-foreach($folder in 'Microsoft.VC143.CRT','Microsoft.VC143.OpenMP'){
+$install=& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if(!$install){throw 'Visual Studio release redistributables required on the build machine'}
+# VC143 comes with Visual Studio 2022 and VC145 with 2026.
+$vc=Get-ChildItem "$install\VC\Redist\MSVC\*\x64\Microsoft.VC14?.CRT\msvcp140.dll"|Sort-Object FullName -Descending|Select-Object -First 1
+foreach($folder in $vc.Directory.Name,($vc.Directory.Name -replace 'CRT$','OpenMP')){
     $files=Get-ChildItem -LiteralPath (Join-Path $vc.Directory.Parent.FullName $folder) -File -Filter '*.dll'
     if(!$files){throw "Missing $folder"}
     foreach($file in $files){
@@ -27,7 +28,7 @@ foreach($folder in 'Microsoft.VC143.CRT','Microsoft.VC143.OpenMP'){
 $packages=(& cargo metadata --offline --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc|ConvertFrom-Json).packages
 if($LASTEXITCODE -or !$packages){throw 'Missing crate metadata'}
 @(
- 'Microsoft Visual C++ 2022 release CRT and OpenMP DLLs, copyright Microsoft Corporation.'
+ 'Microsoft Visual C++ release CRT and OpenMP DLLs, copyright Microsoft Corporation.'
  'https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution'
  'Lucide 0.468.0 licenses in fonts/lucide-LICENSE.txt. Optional media dependencies retain their licenses in the private packages directory.'
  foreach($pkg in ($packages|Where-Object source|Sort-Object name,version)){
