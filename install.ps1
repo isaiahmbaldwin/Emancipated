@@ -29,6 +29,17 @@ if ($built -ne 'app') {
 # Release builds carry the signed app-local Microsoft release DLLs.
 $dest=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Emancipated'
 $exe=Join-Path $dest 'Emancipated.exe'
+# Files an earlier update replaced while they were in use.
+Get-ChildItem -LiteralPath $dest -Recurse -File -Filter '*.old-*' -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue
+function Install-File($from,$to) {
+    try { Copy-Item -LiteralPath $from -Destination $to -Force }
+    catch {
+        # Windows can rename a file in use. A running session continues from the old one.
+        if (!(Test-Path -LiteralPath $to)) { throw }
+        Move-Item -LiteralPath $to -Destination "$to.old-$([Guid]::NewGuid().ToString('N'))"
+        Copy-Item -LiteralPath $from -Destination $to
+    }
+}
 foreach ($dir in 'runtime\whisper','runtime\voice','models') { [void](New-Item -ItemType Directory -Force -Path (Join-Path $dest $dir)) }
 if ($built -eq 'app') {
     foreach ($file in Get-ChildItem -LiteralPath $built -Filter '*.dll' -File) {
@@ -37,7 +48,7 @@ if ($built -eq 'app') {
         foreach ($sub in '.','runtime','runtime\voice','runtime\whisper') {
             $target=Join-Path (Join-Path $dest $sub) $file.Name
             if ((Test-Path $target) -and (Get-FileHash $target).Hash -eq (Get-FileHash $file.FullName).Hash){continue}
-            Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+            Install-File $file.FullName $target
         }
     }
 }
@@ -57,24 +68,15 @@ foreach ($asset in $assets) {
         } catch { Write-Output "Using independent file copy for $file" }
     }
     if ((Test-Path -LiteralPath $target) -and (Get-FileHash -LiteralPath $target).Hash -eq $asset.Value) {continue}
-    Copy-Item -LiteralPath $file -Destination $target -Force
+    Install-File $file $target
 }
 if ((Test-Path 'models\kokoro') -and !(Test-Path (Join-Path $dest 'models\kokoro'))) { Copy-Item 'models\kokoro' (Join-Path $dest 'models') -Recurse }
 $studioDir=Join-Path $dest 'studio'
 [void](New-Item -ItemType Directory -Force -Path $studioDir)
 Copy-Item -LiteralPath 'studio/studio.py','studio/weights.json','studio/runtime.json','studio/prepare-runtime.ps1' -Destination $studioDir -Force
 Copy-Item -LiteralPath 'fonts/inter-OFL.txt' ,'fonts/archivo-OFL.txt','fonts/lucide-LICENSE.txt' -Destination $dest -Force
-Get-ChildItem -LiteralPath $dest -Filter 'emancipated*-old-*.exe' | Remove-Item -ErrorAction SilentlyContinue
-foreach ($name in 'emancipated','emancipated-cli') {
-    $target=Join-Path $dest "$name.exe"
-    if ($name -eq 'emancipated') { $target=$exe }
-    try { Copy-Item -LiteralPath "$built\$name.exe" -Destination $target -Force }
-    catch {
-        # Windows can rename a running program. Its session continues from the old file.
-        Move-Item -LiteralPath $target -Destination (Join-Path $dest "$name-old-$(Get-Date -Format yyyyMMddHHmmss).exe")
-        Copy-Item -LiteralPath "$built\$name.exe" -Destination $target
-    }
-}
+Install-File "$built\emancipated.exe" $exe
+Install-File "$built\emancipated-cli.exe" (Join-Path $dest 'emancipated-cli.exe')
 $shell=New-Object -ComObject WScript.Shell
 foreach ($folder in 'DesktopDirectory','Programs') {
     $path=Join-Path ([Environment]::GetFolderPath($folder)) 'Emancipated.lnk'
