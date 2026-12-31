@@ -82,7 +82,12 @@ extern "C" fn summon() {
         ctx.request_repaint();
     }
 }
+mod streams;
 struct App {
+    routed: bool,
+    streams: std::collections::HashMap<u64, streams::Stream>,
+    next_id: u64,
+
     free: Option<Free>,
     // Whether Claude Code and Codex were found when last looked for.
     clouds: [bool; 2],
@@ -168,6 +173,7 @@ impl App {
         let folder = root.join("models");
         let (tx, rx) = engine::worker(root.clone(), ctx.clone());
         let mut app = Self::with_channels(dir, tx, rx);
+        app.routed = true;
         app.root = root;
         apply_theme(ctx, app.data.light, app.pal().accent);
         app.catalog.folder = folder;
@@ -199,8 +205,19 @@ impl App {
             ),
         };
         let limited = vault.is_none();
+        let mut data = data;
+        let mut next_id = data.chats.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        for c in &mut data.chats {
+            if c.id == 0 {
+                c.id = next_id;
+                next_id += 1;
+            }
+        }
         let last = MODELS.len() + data.custom.len() - 1;
         Self {
+            routed: false,
+            streams: Default::default(),
+            next_id,
             catalog: Catalog::default(),
             owner: 0,
             caption_light: None,
@@ -450,9 +467,10 @@ impl App {
         self.focus = true;
     }
     fn switch(&mut self, ctx: &Context, private: bool, index: Option<usize>) {
-        if self.busy {
+        if self.busy && (!self.streaming() || private) {
             return;
         }
+        self.busy = false;
         if let Some(mut c) = self.private.take() {
             for t in &mut c.turns {
                 t.user.zeroize();
@@ -475,8 +493,18 @@ impl App {
         self.always = false;
         self.private = private.then(Chat::default);
         self.active = index;
+        self.sync_stream();
         self.project = 0;
         self.notice.clear();
+        if !self.busy && self.chat().is_some_and(|c| !c.pending.is_empty()) {
+            self.input = self
+                .chat_mut()
+                .pending
+                .drain(..)
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            self.notice = "Recovered queued messages as a draft. Review before sending.".into();
+        }
         self.filter.clear();
         self.generation += 1;
         if let Some(t) = self.chat().and_then(|c| c.turns.last()) {
@@ -499,6 +527,10 @@ impl App {
     }
     fn submit(&mut self, ctx: &Context, retry: bool) {
         if self.busy {
+            return;
+        }
+        if self.streams.len() >= 4 {
+            self.notice = "Four chats are in progress. Wait for a reply.".into();
             return;
         }
         if retry {
@@ -529,6 +561,11 @@ impl App {
             let c = match self.active {
                 Some(i) => self.data.chats.remove(i),
                 None => Chat {
+                    id: {
+                        let id = self.next_id;
+                        self.next_id += 1;
+                        id
+                    },
                     title: first_title(&q),
                     agent: self.agent,
                     project: self.project,
@@ -586,6 +623,7 @@ impl App {
             }
         }
         let job = Job {
+            route: None,
             turns: turns[turns.len().saturating_sub(25)..].to_vec(),
             memory,
             aside,
@@ -597,6 +635,10 @@ impl App {
             direct: None,
             cloud,
         };
+        if self.routed && !job.call && job.tools.is_none() && self.private.is_none() {
+            self.start_stream(job);
+            return;
+        }
         self.approve = Some(approve);
         self.busy = self.tx.send(job).is_ok();
         self.status = "Starting…".into();
@@ -739,6 +781,7 @@ impl App {
                 memory.clear();
             }
             let _ = self.tx.send(Job {
+                route: None,
                 turns: Vec::new(),
                 call: true,
                 keep: false,
@@ -865,7 +908,10 @@ impl App {
         self.store();
     }
     fn delete_chat(&mut self, ctx: &Context, i: usize) {
-        if i >= self.data.chats.len() || self.busy && self.active == Some(i) {
+        if i >= self.data.chats.len()
+            || self.streams.contains_key(&self.data.chats[i].id)
+            || self.busy && self.active == Some(i)
+        {
             return;
         }
         self.data.chats.remove(i);
@@ -883,6 +929,7 @@ impl App {
         let mut empty = self.spec(i);
         empty.file.clear();
         let _ = self.tx.send(Job {
+            route: None,
             turns: Vec::new(),
             call: false,
             keep: false,
@@ -1081,6 +1128,10 @@ impl App {
         }
     }
     fn open_freebird(&mut self, ctx: &Context) {
+        if !self.streams.is_empty() {
+            self.notice = "Finish active chats before launching Freebird.".into();
+            return;
+        }
         if self.private.is_some() {
             self.notice = "Freebird is off in Incognito. Leave it first.".into();
             return;
@@ -1248,7 +1299,7 @@ impl App {
         if busy {
             glow(&p, at, 20. + 3. * (beat * 5.).sin(), c.accent);
         }
-        eagle(&p, at, c.accent);
+        p.text(at, Align2::CENTER_CENTER, "AI", mono(13.), c.accent);
         let exit = mouse(
             ui,
             "free-exit",
@@ -1415,7 +1466,8 @@ impl App {
         }
     }
     fn tick(&mut self, ctx: &Context) {
-        while self.busy {
+        self.poll_streams(ctx);
+        while self.busy && !self.streaming() {
             match self.rx.try_recv() {
                 Ok(Reply::Status(s)) => self.status = s,
                 Ok(Reply::Text(t)) => {
@@ -1564,9 +1616,7 @@ impl App {
                 mono(14.),
                 fg,
             );
-            if i == 1 {
-                eagle(&p, row.right_center() - vec2(25., 0.), fg);
-            } else {
+            if i != 1 {
                 p.text(
                     row.right_center() - vec2(19., 0.),
                     Align2::RIGHT_CENTER,
@@ -1782,7 +1832,7 @@ impl App {
         });
         match pick {
             Some(Pick::Chat(i)) => self.switch(&ctx, false, Some(i)),
-            Some(Pick::Project(id)) if !self.busy => {
+            Some(Pick::Project(id)) if !self.busy || self.streaming() => {
                 self.switch(&ctx, false, None);
                 self.project = id;
             }
@@ -1876,7 +1926,7 @@ impl App {
             false => c.dim,
         };
         handset(&p, seg.center(), on, color);
-        if resp.clicked() {
+        if resp.clicked() && !self.busy {
             self.toggle_voice(ui.ctx());
         }
         let private = self.private.is_some();
@@ -2024,7 +2074,8 @@ impl App {
         // The model, shortened if its name does not fit beside the rest.
         let name = self.model_name(self.model).to_uppercase();
         let size = |s: &str| p.layout_no_wrap(s.into(), mono(12.), c.ink).size().x;
-        let room = r.width() - if wide { 456. } else { 316. };
+        let room =
+            r.width() - if self.streaming() { 132. } else { 0. } - if wide { 456. } else { 316. };
         let mut shown = name.clone();
         while size(&shown) > room && shown.pop().is_some() {}
         if shown != name {
@@ -2094,7 +2145,26 @@ impl App {
                 accent,
             );
         }
-        self.mic_button(ui, rect(r.right() - 126., y - 15., 38., 30.));
+        if self.streaming() {
+            let n = self.chat().unwrap().pending.len();
+            let queue = rect(r.right() - 251., y - 15., 86., 30.);
+            let now = rect(r.right() - 159., y - 15., 73., 30.);
+            if control(ui, "queue", queue, &format!("QUEUE {n}/8"), c)
+                .on_hover_text("Enter · Follow up after this answer")
+                .clicked()
+                || enter
+            {
+                self.enqueue(&ctx, false);
+            }
+            if control(ui, "now", now, "SEND NOW", c)
+                .on_hover_text("Keep the partial answer and run this follow-up next")
+                .clicked()
+            {
+                self.enqueue(&ctx, true);
+            }
+        } else {
+            self.mic_button(ui, rect(r.right() - 126., y - 15., 38., 30.));
+        }
         let button = rect(r.right() - 80., y - 15., 68., 30.);
         let send = mouse(ui, "send", button).on_hover_text(if self.busy {
             "Stop · Esc"
@@ -2125,6 +2195,10 @@ impl App {
         );
         if self.busy {
             if send.clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                if self.streaming() {
+                    self.chat_mut().pending.clear();
+                    self.save();
+                }
                 self.stop.store(true, Ordering::Relaxed);
                 self.hush();
             }
@@ -2274,7 +2348,7 @@ impl App {
                 Color32::BLACK
             },
         );
-        if resp.clicked() {
+        if resp.clicked() && !self.busy {
             self.toggle_voice(&ctx);
         }
     }
@@ -2364,6 +2438,9 @@ impl App {
                         }
                         if t.limited {
                             ui.label(text("Response limit reached. Ask to continue.", 13., c.dim));
+                        }
+                        if self.private.is_none() && ui.small_button("COPY PROMPT").clicked() {
+                            ui.ctx().copy_text(t.user.clone());
                         }
                         if !(self.busy && last) {
                             ui.horizontal(|ui| {
@@ -2678,7 +2755,7 @@ impl App {
                 ui.label(text("Right-click a model to remove it.", 13., c.dim));
             });
         }
-        if let Some(i) = remove.filter(|_| !self.busy) {
+        if let Some(i) = remove.filter(|_| !self.busy && self.streams.is_empty()) {
             self.dialog = Some(Dialog::Remove(i));
         }
         if let Some(i) = choose {
@@ -2816,7 +2893,10 @@ impl App {
         ui.add_space(4.);
         ui.label(text("YOUR DATA", 12., c.accent).font(mono(12.)));
         let label = text("CLEAR ALL MY DATA", 13., c.down).font(mono(13.));
-        if ui.add_enabled(!self.busy, Button::new(label)).clicked() {
+        if ui
+            .add_enabled(!self.busy && self.streams.is_empty(), Button::new(label))
+            .clicked()
+        {
             self.dialog = Some(Dialog::Erase);
         }
     }
@@ -2835,6 +2915,7 @@ impl App {
         self.store();
         // The model may still have the last conversation in its memory.
         let _ = self.tx.send(Job {
+            route: None,
             turns: Vec::new(),
             call: false,
             keep: false,
@@ -3413,38 +3494,6 @@ fn cross(ui: &mut Ui, tip: &str, c: Palette) -> bool {
     ui.painter()
         .line_segment([x.right_top(), x.left_bottom()], ink);
     resp.clicked()
-}
-// Freebird's mark: an eagle's head in the line weight of the other icons.
-fn eagle(p: &egui::Painter, at: Pos2, color: Color32) {
-    // Each stroke bends toward the first point and ends at the second.
-    const HEAD: [[f32; 4]; 11] = [
-        [-9.5, -7.5, 0., -7.5],
-        [3.6, -7.4, 5., -4.6],
-        [10.2, -4.6, 8.8, 1.8],
-        [7.6, -0.8, 3.6, -0.4],
-        [2.6, 3.4, 6., 8.],
-        [6., 8., 2.6, 6.4],
-        [2.6, 6.4, 0.6, 8.6],
-        [0.6, 8.6, -2., 6.4],
-        [-2., 6.4, -4.6, 8.6],
-        [-4.6, 8.6, -6., 6.6],
-        [-6., 6.6, -8., 8.],
-    ];
-    const BROW: [[f32; 4]; 2] = [[2.2, -3.2, 2.2, -3.2], [4., -3.2, 4., -3.2]];
-    let ink = Stroke::new(1.4_f32, color);
-    for (start, strokes) in [(vec2(-8., 8.), &HEAD[..]), (vec2(0.6, -4.2), &BROW[..])] {
-        let mut from = at + start;
-        for [bx, by, x, y] in strokes {
-            let (bend, to) = (at + vec2(*bx, *by), at + vec2(*x, *y));
-            // Separate lines, because one line grows spikes at the sharp tips.
-            let line = (0..=8).map(|i| {
-                let t = i as f32 / 8.;
-                from.lerp(bend, t).lerp(bend.lerp(to, t), t)
-            });
-            p.add(Shape::line(line.collect(), ink));
-            from = to;
-        }
-    }
 }
 fn folder(p: &egui::Painter, at: Pos2, color: Color32) {
     let edge = [

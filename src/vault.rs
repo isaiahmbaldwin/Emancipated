@@ -60,6 +60,11 @@ pub struct Library {
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Chat {
+    #[serde(default)]
+    pub id: u64,
+    #[serde(default)]
+    pub pending: std::collections::VecDeque<String>,
+
     pub title: String,
     pub turns: Vec<Turn>,
     #[serde(default)]

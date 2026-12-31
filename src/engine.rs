@@ -69,6 +69,7 @@ impl Msg {
     }
 }
 // The model that will answer: resolved by the UI from the bundled or custom list.
+#[derive(Clone)]
 pub struct Spec {
     pub name: String,
     pub file: String,
@@ -93,6 +94,7 @@ pub struct Tools {
 }
 // A job without turns only loads the model, so a call can answer sooner.
 pub struct Job {
+    pub route: Option<mpsc::SyncSender<Event>>,
     pub turns: Vec<Turn>,
     // The reply will be spoken on a call.
     pub call: bool,
@@ -124,6 +126,7 @@ pub fn direct(
         let (out, rx) = mpsc::channel();
         let halt = Arc::new(AtomicBool::new(false));
         let job = Job {
+            route: None,
             turns: Vec::new(),
             call: false,
             keep: true,
@@ -252,6 +255,37 @@ pub fn worker(
                 }
                 Err(_) => break,
             };
+            if let (Some(which), Some(channel)) = (job.cloud, job.route.clone()) {
+                let wake = ctx.clone();
+                std::thread::spawn(move || {
+                    let emit = |event| {
+                        let _ = channel.send(event);
+                        wake.request_repaint();
+                    };
+                    if job.stop.load(Ordering::Relaxed) {
+                        emit(Event::Error("Stopped.".into()));
+                        return;
+                    }
+                    emit(
+                        answer_cloud(&mut Plan::default(), which, job, &emit)
+                            .unwrap_or_else(Event::Error),
+                    );
+                });
+                continue;
+            }
+            let route = job.route.clone();
+            let send = |event| {
+                if let Some(ref dest) = route {
+                    let _ = dest.send(event);
+                    ctx.request_repaint();
+                } else {
+                    send(event)
+                }
+            };
+            if route.is_some() && job.stop.load(Ordering::Relaxed) {
+                send(Event::Error("Stopped.".into()));
+                continue;
+            }
             if let Some(mut d) = job.direct {
                 let whole = match &mut engine {
                     Ok(e) => e.think(&job.spec, &d.system, &mut d.msgs, &job.stop, &mut |s| {
@@ -995,6 +1029,7 @@ mod tests {
                 engine.load(MODELS[model].file).unwrap();
                 let now = std::time::Instant::now();
                 let job = Job {
+                    route: None,
                     turns: turns.clone(),
                     call: true,
                     keep: true,
@@ -1063,6 +1098,7 @@ mod tests {
         let good = all.contains("vegetarian") && all.contains("york") && !all.contains("haiku");
         let question = "How does Freebird in this app learn, and what is the app written in?";
         let job = Job {
+            route: None,
             turns: vec![turn(question)],
             call: false,
             keep: false,
