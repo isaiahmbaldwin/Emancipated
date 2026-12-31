@@ -15,6 +15,8 @@ use zeroize::{Zeroize, Zeroizing};
 #[derive(Default, Serialize, Deserialize)]
 pub struct Library {
     #[serde(default)]
+    pub notebook: crate::notebook::Notebook,
+    #[serde(default)]
     pub vocabulary: String,
     #[serde(default)]
     pub free_personal: bool,

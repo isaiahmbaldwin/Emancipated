@@ -81,10 +81,12 @@ extern "C" fn summon() {
         ctx.request_repaint();
     }
 }
+mod agent_notes;
 mod reader;
 mod streams;
 mod studio;
 struct App {
+    notebook_editor: agent_notes::Editor,
     settings_tab: usize,
     reader: reader::Reader,
     dict_edit: String,
@@ -227,6 +229,7 @@ impl App {
             streams: Default::default(),
             next_id,
             studio: None,
+            notebook_editor: Default::default(),
             settings_tab: 0,
             reader: Default::default(),
             dict_edit: data.vocabulary.clone(),
@@ -505,6 +508,7 @@ impl App {
             self.model = known(self.data.model, self.model_count() - 1);
             self.effort = self.data.effort.min(2);
         }
+        self.notebook_editor = Default::default();
         self.cut = None;
         self.facts = None;
         self.reset_input(ctx);
@@ -610,7 +614,11 @@ impl App {
         self.reading = self.voice.is_some();
         self.spoken = 0;
         let spec = self.spec(self.model);
-        let mut memory = self.known(cloud.is_some());
+        let mut memory = if self.agent_mode() {
+            String::new()
+        } else {
+            self.known(cloud.is_some())
+        };
         let chat = self.chat().unwrap();
         let turns = &chat.turns;
         let (approve, approvals) = mpsc::channel();
@@ -625,7 +633,19 @@ impl App {
         });
         let q = &turns.last().unwrap().user;
         let mut aside = about::help(q);
-        if self.private.is_none() {
+        if chat.agent {
+            if self.private.is_none() && cloud.is_none() && !self.data.auto && !self.always {
+                aside += &self
+                    .data
+                    .notebook
+                    .context(chat.project, q, emancipated::notebook::now());
+            }
+            if self.private.is_none()
+                && let Some(p) = self.project()
+            {
+                memory = p.instructions.clone();
+            }
+        } else if self.private.is_none() {
             let id = self.project().map_or(0, |p| p.id);
             let chats = self.data.chats.iter().enumerate();
             let others: Vec<_> = chats
@@ -700,7 +720,7 @@ impl App {
     // Look for something to remember in what is new in this chat.
     fn learn(&mut self, ctx: &Context) {
         let busy = self.busy || self.voice.is_some() || self.learning.is_some();
-        if busy || self.private.is_some() || self.data.no_learning {
+        if busy || self.agent_mode() || self.private.is_some() || self.data.no_learning {
             return;
         }
         let Some(chat) = self.active.and_then(|i| self.data.chats.get(i)) else {
@@ -1608,16 +1628,17 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_millis(275));
         let close = rect(r.right() - 46., y + 10., 38., 40.);
         let hit = mouse(ui, "hide", close).on_hover_text("Hide sidebar");
-        let pen = Stroke::new(1.4_f32, if hit.hovered() { c.accent } else { c.dim });
-        for dy in [-1., 1.] {
-            p.line_segment(
-                [
-                    close.center() + vec2(3., dy * 5.),
-                    close.center() - vec2(2., 0.),
-                ],
-                pen,
-            );
-        }
+        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Collapse sidebar"));
+        glyph(
+            &p,
+            close.center(),
+            Glyph::Collapse,
+            if hit.hovered() || hit.has_focus() {
+                c.accent
+            } else {
+                c.dim
+            },
+        );
         if hit.clicked() {
             self.collapsed = true;
         }
@@ -1770,11 +1791,11 @@ impl App {
         }
         let search = rect(x + 18., y + 210., w - 36., 35.);
         p.rect_filled(search, 7, c.soft.gamma_multiply(0.72));
-        let sc = search.left_center() + vec2(15., -1.);
-        p.circle_stroke(sc, 5., Stroke::new(1.3_f32, c.dim));
-        p.line_segment(
-            [sc + vec2(4., 4.), sc + vec2(8., 8.)],
-            Stroke::new(1.3_f32, c.dim),
+        glyph(
+            &p,
+            search.left_center() + vec2(16., 0.),
+            Glyph::Search,
+            c.dim,
         );
         let mut edit = box_ui(ui, "search", search.shrink2(vec2(31., 8.)));
         let response = edit.add(
@@ -2070,7 +2091,12 @@ impl App {
             false => c.dim,
         };
         resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Voice call"));
-        handset(&p, seg.center(), on, color);
+        glyph(
+            &p,
+            seg.center(),
+            if on { Glyph::End } else { Glyph::Call },
+            color,
+        );
         if resp.clicked() && !self.busy {
             self.toggle_voice(ui.ctx());
         }
@@ -2087,7 +2113,7 @@ impl App {
         if private {
             p.rect_filled(toggle, 0, c.accent);
         }
-        sunglasses(&p, toggle.center(), color);
+        glyph(&p, toggle.center(), Glyph::Private, color);
         let tip = if self.busy {
             "Stop generating first"
         } else if self.vault.is_none() {
@@ -2137,25 +2163,7 @@ impl App {
             None if resp.hovered() => c.accent,
             None => c.dim,
         };
-        let (at, pen) = (seg.center(), Stroke::new(1.3_f32, color));
-        if hot.is_some_and(|h| h.0 == State::Decoding) {
-            for i in -1..=1 {
-                p.circle_filled(at + vec2(i as f32 * 7., 0.), 2., color);
-            }
-        } else {
-            p.rect_filled(
-                Rect::from_center_size(at - vec2(0., 2.5), vec2(4.6, 8.4)),
-                2,
-                color,
-            );
-            let arc = (0..=10).map(|i| {
-                let a = i as f32 / 10. * std::f32::consts::PI;
-                at + vec2(a.cos() * 5., a.sin() * 5. - 1.)
-            });
-            p.add(Shape::line(arc.collect(), pen));
-            p.line_segment([at + vec2(0., 4.), at + vec2(0., 6.8)], pen);
-            p.line_segment([at + vec2(-3., 6.8), at + vec2(3., 6.8)], pen);
-        }
+        glyph(&p, seg.center(), Glyph::Mic, color);
         if resp.clicked() {
             self.toggle_mic(&ctx);
             if self.free.is_some() {
@@ -3302,7 +3310,7 @@ impl App {
         ui.horizontal_top(|ui|{
             ui.allocate_ui_with_layout(vec2(145.,height),Layout::top_down(Align::Min),|ui|{
                ui.spacing_mut().item_spacing.y=4.;
-               for (tab,(label,icon)) in [("General",Glyph::Settings),("Models",Glyph::Model),("Agent",Glyph::New),("Voice",Glyph::Mic),("Privacy",Glyph::Shield),("Help",Glyph::Help)].into_iter().enumerate(){
+               for (tab,(label,icon)) in [("General",Glyph::Settings),("Models",Glyph::Model),("Agent",Glyph::Agent),("Voice",Glyph::Mic),("Privacy",Glyph::Shield),("Help",Glyph::Help)].into_iter().enumerate(){
                 let (r,hit)=ui.allocate_exact_size(vec2(142.,38.),Sense::click());
                 hit.widget_info(||WidgetInfo::labeled(WidgetType::Button,true,label));
                 let selected=self.settings_tab==tab;
@@ -3323,7 +3331,7 @@ impl App {
                 let before=mode;
                 ui.horizontal(|ui|{
                  for (i,name) in ["Dark","Light","System"].iter().enumerate(){
-                  if i==0 {let (r,_)=ui.allocate_exact_size(vec2(20.,28.),Sense::hover());if self.data.light{sun(ui.painter(),r.center(),c.dim)}else{moon(ui.painter(),r.center(),c.dim)}}
+                  if i==0 {let (r,_)=ui.allocate_exact_size(vec2(20.,28.),Sense::hover());glyph(ui.painter(),r.center(),if self.data.light{Glyph::Sun}else{Glyph::Moon},c.dim);}
                   ui.selectable_value(&mut mode,i,*name);
                  }
                 });
@@ -3355,6 +3363,7 @@ self.connections(ui,c);}
               2=>{                    ui.label(text("Agent actions",12.,c.accent).font(ui_font(12.)));
                     if option(ui,!self.data.auto,"Confirm each action","Commands, file writes, web searches and page fetches wait for your approval. Recommended.",c){self.data.auto=false;self.always=false;self.save();}
                     if option(ui,self.data.auto,"Autonomous","Agent mode acts without asking. A model can delete or overwrite files by mistake, and a web page it reads could mislead it. There is no undo.",c){self.data.auto=true;self.save();}
+                    self.review_notes(ui,c);
                     ui.label(text("Applies to your next Agent message. Freebird keeps confirmation on. Chat mode never uses tools.",13.,c.dim));
                     ui.add_space(4.);
 }
@@ -3499,7 +3508,7 @@ self.connections(ui,c);}
                             self.save_project(ctx,id);
                         }
                         Dialog::DropProject(id)=>{
-                            self.data.projects.retain(|p|p.id!=id);
+                            self.data.projects.retain(|p|p.id!=id);self.data.notebook.reset(id);self.notebook_editor=Default::default();
                             self.data.learned.notes.retain(|n|n.project!=id);
                             for c in &mut self.data.chats{if c.project==id{c.project=0;}}
                             if self.project==id{self.project=0;}
@@ -3622,26 +3631,6 @@ fn guide(ui: &mut Ui, c: Palette) {
     }
 }
 // A telephone handset: tilted to call, lying flat to hang up.
-fn handset(p: &egui::Painter, at: Pos2, down: bool, color: Color32) {
-    use std::f32::consts::PI;
-    let (turn, at) = if down {
-        (0., at + vec2(0., 4.))
-    } else {
-        (-0.75 * PI, at + vec2(2.2, -2.2))
-    };
-    let point =
-        |a: f32, r: f32| at + egui::emath::Rot2::from_angle(turn) * vec2(a.cos() * r, a.sin() * r);
-    let arc = (0..=12).map(|i| point(PI * (1.08 + 0.84 * i as f32 / 12.), 6.8));
-    p.add(Shape::line(arc.collect(), Stroke::new(2_f32, color)));
-    for a in [1.08, 1.92] {
-        p.line_segment(
-            [point(PI * a, 7.6), point(PI * a, 4.)],
-            Stroke::new(3.8_f32, color),
-        );
-    }
-}
-// Agent mode's backdrop: faint columns of code falling behind the page. Holds
-// still when another window is in front or Windows animations are turned off.
 fn code_rain(ui: &Ui, r: Rect, strength: f32, color: Color32) {
     const CODE: &[u8] =
         b"fn run(){let x=read(p)?;if ok{write(&f)}else{return Err(e)}}for i in 0..n{v[i]+=1;}";
@@ -3800,26 +3789,15 @@ fn cross(ui: &mut Ui, tip: &str, c: Palette) -> bool {
         .on_hover_text(tip);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
     let on = resp.hovered() || resp.has_focus();
-    let ink = Stroke::new(1.6_f32, if on { c.accent } else { c.dim });
-    let x = Rect::from_center_size(r.center(), Vec2::splat(10.));
-    ui.painter()
-        .line_segment([x.left_top(), x.right_bottom()], ink);
-    ui.painter()
-        .line_segment([x.right_top(), x.left_bottom()], ink);
+    glyph(
+        ui.painter(),
+        r.center(),
+        Glyph::Close,
+        if on { c.accent } else { c.dim },
+    );
     resp.clicked()
 }
-fn folder(p: &egui::Painter, at: Pos2, color: Color32) {
-    let edge = [
-        (-6., -4.5),
-        (-1.5, -4.5),
-        (0., -2.5),
-        (6., -2.5),
-        (6., 4.5),
-        (-6., 4.5),
-    ];
-    let edge = edge.map(|(x, y)| at + vec2(x, y));
-    p.add(Shape::closed_line(edge.into(), Stroke::new(1.3_f32, color)));
-}
+// lucide-static 0.468.0. See fonts/lucide-LICENSE.txt.
 enum Glyph {
     New,
     Studio,
@@ -3832,150 +3810,57 @@ enum Glyph {
     Stop,
     Copy,
     Retry,
+    Search,
+    Sun,
+    Moon,
+    Call,
+    End,
+    Private,
+    Folder,
+    Collapse,
+    Close,
+    Agent,
 }
 fn glyph(p: &Painter, at: Pos2, kind: Glyph, color: Color32) {
-    let pen = Stroke::new(1.5_f32, color);
-    let pt = |x: f32, y: f32| at + vec2(x, y);
-    let path = |points: &[(f32, f32)]| {
-        p.add(Shape::line(
-            points.iter().map(|&(x, y)| pt(x, y)).collect(),
-            pen,
-        ));
+    let size = match kind {
+        Glyph::New | Glyph::Studio => 20.,
+        Glyph::Send | Glyph::Stop | Glyph::Copy | Glyph::Retry | Glyph::Search => 16.,
+        _ => 18.,
     };
-    let square = |x, y, w, h| {
-        p.rect_stroke(
-            Rect::from_min_size(pt(x, y), vec2(w, h)),
-            2,
-            pen,
-            StrokeKind::Middle,
-        );
+    let ch = match kind {
+        Glyph::New => '\u{e175}',      // square-pen
+        Glyph::Studio => '\u{e5e3}',   // image-play
+        Glyph::Model => '\u{e52d}',    // layers
+        Glyph::Settings => '\u{e244}', // settings-2
+        Glyph::Mic => '\u{e11b}',      // mic
+        Glyph::Help => '\u{e082}',     // circle-help
+        Glyph::Shield => '\u{e15b}',   // shield
+        Glyph::Send => '\u{e04e}',     // arrow-up
+        Glyph::Stop => '\u{e16a}',     // square
+        Glyph::Copy => '\u{e0a2}',     // copy
+        Glyph::Retry => '\u{e14b}',    // rotate-ccw
+        Glyph::Search => '\u{e154}',   // search
+        Glyph::Sun => '\u{e17b}',      // sun
+        Glyph::Moon => '\u{e121}',     // moon
+        Glyph::Call => '\u{e136}',     // phone
+        Glyph::End => '\u{e13b}',      // phone-off
+        Glyph::Private => '\u{e20c}',  // glasses
+        Glyph::Folder => '\u{e0dc}',   // folder
+        Glyph::Collapse => '\u{e21b}', // panel-left-close
+        Glyph::Close => '\u{e1b1}',    // x
+        Glyph::Agent => '\u{e1ba}',    // bot
     };
-    match kind {
-        Glyph::New => {
-            path(&[
-                (0., -7.),
-                (-6., -7.),
-                (-7., -6.),
-                (-7., 6.),
-                (-6., 7.),
-                (6., 7.),
-                (7., 6.),
-                (7., 1.),
-            ]);
-            path(&[
-                (-2., 2.),
-                (-1., -1.),
-                (6., -8.),
-                (8., -6.),
-                (1., 1.),
-                (-2., 2.),
-            ]);
-        }
-        Glyph::Studio => {
-            square(-8., -6.5, 16., 13.);
-            p.circle_stroke(pt(3.5, -2.5), 1.3, pen);
-            path(&[(-7.5, 3.), (-3., -1.5), (1., 2.5), (3., 1.), (7., 5.)]);
-        }
-        Glyph::Model => {
-            for y in [-4., 0., 4.] {
-                path(&[(-8., y), (0., y + 4.), (8., y)]);
-            }
-            path(&[(-8., -4.), (0., -8.), (8., -4.)]);
-        }
-        Glyph::Settings => {
-            for (y, x) in [(-5., -3.), (0., 4.), (5., -1.)] {
-                path(&[(-8., y), (x - 2., y)]);
-                p.circle_stroke(pt(x, y), 2., pen);
-                path(&[(x + 2., y), (8., y)]);
-            }
-        }
-        Glyph::Mic => {
-            square(-3., -8., 6., 10.);
-            path(&[
-                (-6., -1.),
-                (-6., 2.),
-                (-3., 5.),
-                (3., 5.),
-                (6., 2.),
-                (6., -1.),
-            ]);
-            path(&[(0., 5.), (0., 8.)]);
-        }
-        Glyph::Help => {
-            p.circle_stroke(at, 8., pen);
-            p.text(at, Align2::CENTER_CENTER, "?", ui_font(13.), color);
-        }
-        Glyph::Shield => path(&[
-            (0., -8.),
-            (7., -5.),
-            (6., 3.),
-            (0., 8.),
-            (-6., 3.),
-            (-7., -5.),
-            (0., -8.),
-        ]),
-        Glyph::Send => {
-            path(&[(0., 7.), (0., -7.)]);
-            path(&[(-6., -1.), (0., -7.), (6., -1.)]);
-        }
-        Glyph::Stop => square(-5., -5., 10., 10.),
-        Glyph::Copy => {
-            square(-4., -4., 10., 12.);
-            path(&[(-7., 4.), (-7., -7.), (3., -7.)]);
-        }
-        Glyph::Retry => {
-            path(&[(-7., -7.), (-7., -2.), (-2., -2.)]);
-            let arc = (0..25)
-                .map(|i| {
-                    let a = 3.6 + i as f32 * 0.21;
-                    pt(a.cos() * 6.7, a.sin() * 6.7)
-                })
-                .collect();
-            p.add(Shape::line(arc, pen));
-        }
-    }
+    p.text(
+        at,
+        Align2::CENTER_CENTER,
+        ch,
+        FontId::new(size, FontFamily::Name("icons".into())),
+        color,
+    );
 }
-fn sun(p: &egui::Painter, at: Pos2, color: Color32) {
-    p.circle_filled(at, 3.8, color);
-    for i in 0..8 {
-        let d = Vec2::angled(i as f32 * std::f32::consts::PI / 4.);
-        p.line_segment([at + d * 6.2, at + d * 8.8], Stroke::new(1.5_f32, color));
-    }
+fn folder(p: &Painter, at: Pos2, color: Color32) {
+    glyph(p, at, Glyph::Folder, color);
 }
-fn moon(p: &egui::Painter, at: Pos2, color: Color32) {
-    // Two arcs between the same tips: the outer edge and the shadow's.
-    let arc = |center: Vec2, r: f32, from: f32, to: f32| {
-        (0..=16).map(move |i| at + center + Vec2::angled(from + (to - from) * i as f32 / 16.) * r)
-    };
-    let outer = arc(Vec2::ZERO, 7.5, 0.12, 4.593);
-    let edge = outer.chain(arc(vec2(3.25, -3.25), 5.9, 3.932, 0.78));
-    p.add(Shape::closed_line(
-        edge.collect(),
-        Stroke::new(1.4_f32, color),
-    ));
-}
-// Sunglasses, for incognito.
-fn sunglasses(p: &egui::Painter, at: Pos2, color: Color32) {
-    let pen = Stroke::new(2_f32, color);
-    for side in [-1., 1.] {
-        let lens = [
-            (-5.5, -4.),
-            (5.5, -4.),
-            (5.2, 1.5),
-            (3., 5.),
-            (-3., 5.),
-            (-5.2, 1.5),
-        ];
-        let lens = lens.map(|(x, y)| at + vec2(side * 7. + x, y));
-        p.add(Shape::convex_polygon(lens.into(), color, Stroke::NONE));
-        p.line_segment(
-            [at + vec2(side * 12., -3.), at + vec2(side * 15., -6.)],
-            pen,
-        );
-    }
-    p.line_segment([at + vec2(-2.5, -3.), at + vec2(2.5, -3.)], pen);
-}
-// What the model said before its tool call. The call itself is shown as a card.
 fn before_call(s: &str) -> &str {
     s.split("<tool_call>").next().unwrap_or("").trim()
 }
@@ -4277,6 +4162,84 @@ mod privacy {
         let _ = fs::remove_dir(dir);
     }
     #[test]
+    fn sidebar_studio_requests_one_release_without_sending_a_draft() {
+        let dir = std::env::temp_dir().join(format!("emancipated-studio-{}", std::process::id()));
+        let ctx = Context::default();
+        setup(&ctx);
+        let (tx, rx) = mpsc::channel();
+        let mut a = App::with_channels(dir.clone(), tx, mpsc::channel().1);
+        a.input = "keep my draft".into();
+        a.busy = true;
+        a.open_studio();
+        assert!(rx.try_recv().is_err());
+        a.busy = false;
+        for pressed in [false, true, false] {
+            let pos = pos2(82., 120.);
+            let mut raw = RawInput {
+                screen_rect: Some(rect(0., 0., 1170., 780.)),
+                ..Default::default()
+            };
+            raw.events.push(egui::Event::PointerMoved(pos));
+            raw.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            let _ = ctx.run(raw, |ctx| {
+                CentralPanel::default().show(ctx, |ui| a.sidebar(ui, rect(0., 0., 248., 780.)));
+            });
+        }
+        let release = rx.try_recv().unwrap();
+        assert!(
+            release.turns.is_empty() && release.spec.file.is_empty() && release.cloud.is_none()
+        );
+        a.open_studio();
+        assert!(rx.try_recv().is_err());
+        assert_eq!(a.input, "keep my draft");
+        drop(a);
+        let _ = fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn local_agent_notebook_scope_and_authority() {
+        use emancipated::notebook::{Entry, now};
+        let dir = std::env::temp_dir().join(format!("emancipated-notes-{}", std::process::id()));
+        let ctx = Context::default();
+        let (tx, rx) = mpsc::channel();
+        let (events, inbox) = mpsc::channel();
+        let mut a = App::with_channels(dir.clone(), tx, inbox);
+        a.data.notebook.enabled = true;
+        assert!(a.data.notebook.approve(
+            Entry {
+                key: "calendar".into(),
+                value: "Prefer week view".into(),
+                ..Default::default()
+            },
+            None,
+            now()
+        ));
+        a.set_agent(true);
+        a.input = "calendar".into();
+        a.submit(&ctx, false);
+        let job = rx.recv().unwrap();
+        assert!(job.aside.contains("Prefer week view"));
+        assert!(!job.tools.unwrap().auto);
+        events.send(Reply::Error("Stopped".into())).unwrap();
+        a.tick(&ctx);
+        a.switch(&ctx, true, None);
+        a.set_agent(true);
+        let before = fs::read(dir.join("library.vault")).unwrap();
+        a.input = "calendar".into();
+        a.submit(&ctx, false);
+        let private = rx.recv().unwrap();
+        assert!(!private.aside.contains("Prefer week view") && private.memory.is_empty());
+        assert_eq!(before, fs::read(dir.join("library.vault")).unwrap());
+        drop(a);
+        let (_, d) = Vault::open(&dir).unwrap();
+        assert_eq!(d.notebook.entries.len(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+    #[test]
     fn speech_waits_its_turn_and_never_approves() {
         let dir = std::env::temp_dir().join(format!("emancipated-voice-{}", std::process::id()));
         let ctx = Context::default();
@@ -4392,6 +4355,15 @@ mod privacy {
             }
         };
         app.dialog = Some(Dialog::Settings);
+        click(&mut app, "Light");
+        assert!(app.data.light && !app.data.follow_system);
+        click(&mut app, "System");
+        assert!(app.data.follow_system);
+        click(&mut app, "Dark");
+        assert!(!app.data.light && !app.data.follow_system);
+        click(&mut app, "Help");
+        assert_eq!(app.settings_tab, 5);
+        click(&mut app, "General");
         click(&mut app, "Memory and skills");
         assert!(app.dialog == Some(Dialog::Memory));
         // The newest skill is listed first.

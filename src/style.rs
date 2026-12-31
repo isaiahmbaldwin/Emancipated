@@ -132,6 +132,12 @@ pub fn setup(ctx: &Context) {
     let mut heading = f.families[&normal].clone();
     heading.insert(0, "Archivo".into());
     f.families.insert(FontFamily::Name("title".into()), heading);
+    f.font_data.insert(
+        "Lucide".into(),
+        FontData::from_static(include_bytes!("../fonts/lucide.ttf")).into(),
+    );
+    f.families
+        .insert(FontFamily::Name("icons".into()), vec!["Lucide".into()]);
     ctx.set_fonts(f);
 }
 pub fn apply_theme(ctx: &Context, light: bool, accent: Color32) {

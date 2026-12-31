@@ -63,13 +63,17 @@ extern "C" int reader_run(HWND w,DWORD pid,HWND owner,void* state,
         session.IsCursorCaptureEnabled(false);
         if(!alive(state))return 0;
         session.StartCapture();
-        unsigned delay=400;
+        // A small foreground window is cheap. Back off for static and larger surfaces.
+        const unsigned active=size.Width*size.Height<=1280*900 ? 160u : 400u;
+        unsigned delay=40;
         uint64_t prior=0;
         while(alive(state)&&IsWindowVisible(owner)&&!IsIconic(owner)&&IsWindowVisible(w)&&!IsIconic(w)){
             GetWindowThreadProcessId(w,&current);
             if(current!=pid)break;
             auto frame=pool.TryGetNextFrame();
             if(frame){
+                // At most one stale frame can precede the latest one in the two-slot pool.
+                if(auto latest=pool.TryGetNextFrame()){frame.Close();frame=std::move(latest);}
                 auto actual=frame.ContentSize();
                 if(actual.Width!=size.Width||actual.Height!=size.Height)break;
                 auto bmp=SoftwareBitmap::CreateCopyFromSurfaceAsync(frame.Surface()).get();
@@ -93,10 +97,10 @@ extern "C" int reader_run(HWND w,DWORD pid,HWND owner,void* state,
                     auto start=GetTickCount64();
                     auto text=ocr.RecognizeAsync(bmp).get().Text();
                     if(alive(state))update(state,text.c_str(),static_cast<unsigned>(GetTickCount64()-start));
-                    delay=400;
+                    delay=active;
                 }else delay=std::min(1600u,delay+200);
                 bmp.Close();
-            }
+            }else if(prior){delay=std::min(1600u,delay+200);}
             for(unsigned ms=0;ms<delay&&alive(state);ms+=40)Sleep(40);
         }
         session.Close();pool.Close();return 0;
