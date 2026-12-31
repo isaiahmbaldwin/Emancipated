@@ -30,6 +30,7 @@ use zeroize::Zeroize;
 const EFFORT: [&str; 3] = ["Quick", "Balanced", "Deep"];
 #[derive(Clone, Copy, PartialEq)]
 enum Dialog {
+    Reader,
     Memory,
     Delete,
     Rename,
@@ -60,7 +61,6 @@ enum Pick {
 // Freebird turns the window into a small bar above the other apps.
 struct Free {
     session: freebird::Session,
-    learned: Arc<std::sync::Mutex<Learned>>,
     status: String,
     asking: bool,
     busy: bool,
@@ -82,8 +82,12 @@ extern "C" fn summon() {
         ctx.request_repaint();
     }
 }
+mod reader;
 mod streams;
 struct App {
+    reader: reader::Reader,
+    dict_edit: String,
+    example_edit: String,
     studio: Option<std::process::Child>,
     preparing: Option<mpsc::Receiver<Reply>>,
 
@@ -181,7 +185,7 @@ impl App {
         apply_theme(ctx, app.data.light, app.pal().accent);
         app.catalog.folder = folder;
         app.catalog.refresh();
-        app.find_clouds();
+
         if !std::mem::replace(&mut app.data.welcomed, true) {
             // On the very first start there is nothing to talk to yet.
             if app.data.chats.is_empty() {
@@ -222,6 +226,9 @@ impl App {
             streams: Default::default(),
             next_id,
             studio: None,
+            reader: Default::default(),
+            dict_edit: data.vocabulary.clone(),
+            example_edit: data.examples.clone(),
             preparing: None,
             catalog: Catalog::default(),
             owner: 0,
@@ -819,12 +826,40 @@ impl App {
     fn take_dictation(&mut self, ctx: &Context) {
         while let Some(e) = self.mic.as_ref().and_then(|v| v.events.try_recv().ok()) {
             match e {
-                voice::Event::Heard(t) if self.free.is_some() => self.tell_freebird(&t),
+                voice::Event::Heard(t) if self.free.is_some() => {
+                    let corrected = voice::correct(&t, &self.data.vocabulary, false);
+                    if corrected == t
+                        || matches!(
+                            t.trim().to_ascii_lowercase().as_str(),
+                            "stop" | "cancel" | "stop it"
+                        )
+                    {
+                        self.tell_freebird(&t);
+                    } else {
+                        self.mic = None;
+                        if !self.input.is_empty() {
+                            self.input.push(' ');
+                        }
+                        self.input.push_str(&corrected);
+                        self.focus = true;
+                        if let Some(f) = self.free.as_mut() {
+                            f.status = "Review spelling · Enter to send".into();
+                        }
+                    }
+                }
                 voice::Event::Heard(t) => {
                     if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
                         self.input.push(' ');
                     }
-                    self.input.push_str(&t);
+                    self.input.push_str(&voice::correct(
+                        &t,
+                        if self.private.is_none() {
+                            &self.data.vocabulary
+                        } else {
+                            ""
+                        },
+                        false,
+                    ));
                     // Typing goes on after the new words.
                     ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(Id::new("draft")));
                     self.focus = true;
@@ -1027,7 +1062,18 @@ impl App {
         if let Some(v) = &self.voice
             && !part.is_empty()
         {
-            v.say(&part, self.data.voice);
+            v.say(
+                &voice::correct(
+                    &part,
+                    if self.private.is_none() {
+                        &self.data.vocabulary
+                    } else {
+                        ""
+                    },
+                    true,
+                ),
+                self.data.voice,
+            );
         }
         self.spoken = next;
     }
@@ -1132,8 +1178,8 @@ impl App {
             None => CLOUD[i.min(CLOUD.len() - 1)].name.into(),
         }
     }
-    fn open_freebird(&mut self, ctx: &Context) {
-        if !self.streams.is_empty() {
+    fn open_freebird(&mut self, _ctx: &Context) {
+        if self.busy || self.mic.is_some() || self.voice.is_some() || !self.streams.is_empty() {
             self.notice = "Finish active chats before launching Freebird.".into();
             return;
         }
@@ -1142,17 +1188,7 @@ impl App {
             return;
         }
         self.find_clouds();
-        // Once it has been set up, it is there at once. The bird leads back here.
-        let which = self.data.brain;
-        let ready = match which.checked_sub(LOCAL) {
-            Some(m) => m < self.model_count() && self.model_ready(m) && self.model_acts(m),
-            None => self.model_ready(PLAN + which),
-        };
-        if self.data.free_ready && ready && self.free.is_none() {
-            self.begin_freebird(ctx);
-        } else {
-            self.dialog = Some(Dialog::Freebird);
-        }
+        self.dialog = Some(Dialog::Freebird);
     }
     fn begin_freebird(&mut self, ctx: &Context) {
         self.stop_voice();
@@ -1180,14 +1216,16 @@ impl App {
             }
         };
         let wake = ctx.clone();
-        let learned = Arc::new(std::sync::Mutex::new(self.data.learned.clone()));
-        let session = freebird::Session::begin(
-            make,
-            self.data.auto,
-            learned.clone(),
-            which >= LOCAL,
-            move || wake.request_repaint(),
-        );
+        let mut reviewed = Learned::default();
+        if which >= LOCAL && self.data.free_personal {
+            for line in self.data.examples.lines() {
+                reviewed.note(line, true, 0);
+            }
+        }
+        let learned = Arc::new(std::sync::Mutex::new(reviewed));
+        let session = freebird::Session::reviewed(make, learned, which >= LOCAL, move || {
+            wake.request_repaint()
+        });
         let (old, screen) = ctx.input(|i| {
             let v = i.viewport();
             (
@@ -1196,7 +1234,6 @@ impl App {
             )
         });
         self.free = Some(Free {
-            learned,
             session,
             status: String::new(),
             asking: false,
@@ -1214,9 +1251,6 @@ impl App {
             ViewportCommand::Focus,
         ] {
             ctx.send_viewport_cmd(c);
-        }
-        if self.data.free_mic && self.catalog.speech_ready() {
-            self.toggle_mic(ctx);
         }
     }
     fn end_freebird(&mut self, ctx: &Context) {
@@ -1255,7 +1289,7 @@ impl App {
     }
     fn tick_freebird(&mut self) {
         let Some(free) = &mut self.free else { return };
-        let mut done = false;
+
         while let Ok(e) = free.session.events.try_recv() {
             match e {
                 // What it says and asks is drawn on the screen by the session.
@@ -1269,15 +1303,10 @@ impl App {
                 Reply::End { .. } | Reply::Error(_) => {
                     free.busy = false;
                     free.status.clear();
-                    done = true;
                 }
                 _ => {}
             }
             free.asking = false;
-        }
-        if done {
-            self.data.learned = free.learned.lock().unwrap().clone();
-            self.save();
         }
     }
     // A small pill at the top of the screen: the bird, one line to type or talk
@@ -1319,11 +1348,7 @@ impl App {
         if asking {
             // The question itself is on the screen, just below.
             let mut x = r.left() + 48.;
-            for (label, w, value) in [
-                ("ALLOW", 70., Approval::Yes),
-                ("DENY", 64., Approval::No),
-                ("ALWAYS THIS SESSION", 170., Approval::Always),
-            ] {
+            for (label, w, value) in [("ALLOW", 70., Approval::Yes), ("DENY", 64., Approval::No)] {
                 if control(ui, label, rect(x, y - 15., w, 30.), label, c).clicked() {
                     let free = self.free.as_mut().unwrap();
                     free.session.answer(value);
@@ -1341,7 +1366,9 @@ impl App {
             let id = Id::new("free-input");
             let enter = ctx.memory(|m| m.has_focus(id))
                 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+            let interim = self.mic.as_ref().map(Voice::partial).unwrap_or_default();
             let hint = match (busy, status.is_empty()) {
+                _ if !interim.is_empty() => interim,
                 (true, false) => format!("{status}… What next?"),
                 (true, true) => "What next?".into(),
                 _ if self.mic.is_some() => "Listening…".into(),
@@ -1426,14 +1453,11 @@ impl App {
         }
     }
     fn freebird_setup(&mut self, ui: &mut Ui, c: Palette) {
-        ui.label(text("Freebird works in your real apps for you: it sees the screen and uses the mouse, keyboard, files and commands. It asks before it sends, deletes, buys, installs or runs anything.",14.,c.dim));
-        if self.data.auto {
-            ui.label(text(
-                "Autonomous is on in Settings, so it will not ask.",
-                14.,
-                c.warn,
-            ));
+        if ui.button("WINDOW READER  /  LOCAL ONLY").clicked() {
+            self.dialog = Some(Dialog::Reader);
         }
+        ui.label(text("Separate agent session below. Start authorizes the selected provider for this session only.",13.,c.dim));
+        ui.label(text("Freebird works in your real apps for you: it sees the screen and uses the mouse, keyboard, files and commands. It asks before it sends, deletes, buys, installs or runs anything.",14.,c.dim));
         ui.label(text("With Claude or ChatGPT, pictures of your screen and the text of your requests go to that company under your own account. Close anything you do not want seen. Local models send nothing.",13.,c.dim));
         ui.label(text("WHAT RUNS IT", 12., c.accent).font(mono(12.)));
         for (i, b) in CLOUD.iter().enumerate() {
@@ -2055,7 +2079,10 @@ impl App {
         let id = Id::new("draft");
         let focused = ctx.memory(|m| m.has_focus(id));
         let agent = self.agent_mode();
-        let hint = if self.mic.is_some() {
+        let interim = self.mic.as_ref().map(Voice::partial).unwrap_or_default();
+        let hint = if !interim.is_empty() {
+            interim.as_str()
+        } else if self.mic.is_some() {
             "Listening. Speak, then press Send…"
         } else if agent {
             "Give the agent a task…"
@@ -2948,6 +2975,8 @@ impl App {
         self.learn_stop.store(true, Ordering::Relaxed);
         (self.learning, self.naming) = (None, None);
         self.switch(ctx, false, None);
+        self.dict_edit.clear();
+        self.example_edit.clear();
         let old = std::mem::take(&mut self.data);
         self.data = Library {
             light: old.light,
@@ -2987,8 +3016,8 @@ impl App {
         let skills = &mut self.data.learned.skills;
         ui.label(text(
             match skills.is_empty() {
-                true => "None yet. Freebird saves how it did each task you give it, and any model can use that the next time.",
-                false => "Say the same thing again and Freebird follows these steps. “Instant” ones run at once, without waiting for a model.",
+                true => "No saved skills. Add local Freebird examples in Voice settings.",
+                false => "Previously saved skills. Freebird no longer replays these automatically.",
             },
             13.,
             c.dim,
@@ -3153,13 +3182,13 @@ impl App {
         let id = Id::new(("dialog", std::mem::discriminant(&d)));
         let popup=Modal::new(id).frame(Frame::new().fill(c.card).stroke(Stroke::new(1.0_f32,c.ink)).inner_margin(22)).show(ctx,|ui|{
             // Lists get the room the window has. Questions stay small.
-            let long=matches!(d,Dialog::Settings|Dialog::Models|Dialog::Memory|Dialog::Skill(_)|Dialog::Freebird|Dialog::Voices|Dialog::Help);
+            let long=matches!(d,Dialog::Reader|Dialog::Settings|Dialog::Models|Dialog::Memory|Dialog::Skill(_)|Dialog::Freebird|Dialog::Voices|Dialog::Help);
             let screen=ctx.content_rect().size();
             ui.set_width(if long{(screen.x-90.).clamp(475.,720.)}else{475.});
             let tall=(screen.y-170.).min(860.);
             // The scroll bar gets its own space instead of covering the cards.
             ui.spacing_mut().scroll.floating_allocated_width=12.;
-            let (name,action)=match d {Dialog::Memory=>("Memory and skills","DONE"),Dialog::Skill(_)=>("Skill","SAVE"),Dialog::Erase=>("Clear all your data?","DELETE EVERYTHING"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::Models=>("Models","DONE"),Dialog::Remove(_)=>("Remove this model?","REMOVE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Connect=>("Connect your AI","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Freebird=>("Freebird","START"),Dialog::Help=>("Guide","DONE"),Dialog::Project(0)=>("New project","CREATE"),Dialog::Project(_)=>("Project","SAVE"),Dialog::DropProject(_)=>("Delete this project?","DELETE")};
+            let (name,action)=match d {Dialog::Memory=>("Memory and skills","DONE"),Dialog::Skill(_)=>("Skill","SAVE"),Dialog::Erase=>("Clear all your data?","DELETE EVERYTHING"),Dialog::Delete=>("Delete this chat?","DELETE"),Dialog::Rename=>("Rename chat","SAVE"),Dialog::Models=>("Models","DONE"),Dialog::Remove(_)=>("Remove this model?","REMOVE"),Dialog::Install(i)=>(MODELS[i].name,"DOWNLOAD"),Dialog::Custom=>("Add a model","DOWNLOAD"),Dialog::Settings=>("Settings","DONE"),Dialog::Connect=>("Connect your AI","DONE"),Dialog::Voice=>("Set up calls","DOWNLOAD"),Dialog::Voices=>("Voice","DONE"),Dialog::Reader=>("Window reader","CLOSE"),Dialog::Freebird=>("Freebird","START AGENT"),Dialog::Help=>("Guide","DONE"),Dialog::Project(0)=>("New project","CREATE"),Dialog::Project(_)=>("Project","SAVE"),Dialog::DropProject(_)=>("Delete this project?","DELETE")};
             if d==Dialog::Settings{self.inner=true;}
             let back=match d {Dialog::Install(_)|Dialog::Custom|Dialog::Remove(_)=>Some(("MODELS",Dialog::Models)),Dialog::Settings=>None,Dialog::Skill(_)=>Some(("MEMORY AND SKILLS",Dialog::Memory)),_=>self.inner.then_some(("SETTINGS",Dialog::Settings))};
             if let Some((label,to))=back && ui.add(Button::new(text(format!("‹ {label}"),12.,c.accent).font(mono(12.))).frame(false)).on_hover_cursor(CursorIcon::PointingHand).clicked(){self.dialog=Some(to);}
@@ -3226,11 +3255,29 @@ impl App {
                     }
                     ui.label(text("AGENT ACTIONS",12.,c.accent).font(mono(12.)));
                     if option(ui,!self.data.auto,"Confirm each action","Commands, file writes, web searches and page fetches wait for your approval. Recommended.",c){self.data.auto=false;self.always=false;self.save();}
-                    if option(ui,self.data.auto,"Autonomous","Agent mode and Freebird act without asking. A model can delete or overwrite files by mistake, and a web page it reads could mislead it. There is no undo.",c){self.data.auto=true;self.save();}
-                    ui.label(text("Applies to Agent mode from the next message, and to Freebird when you start it. Chat mode never uses tools.",13.,c.dim));
+                    if option(ui,self.data.auto,"Autonomous","Agent mode acts without asking. A model can delete or overwrite files by mistake, and a web page it reads could mislead it. There is no undo.",c){self.data.auto=true;self.save();}
+                    ui.label(text("Applies to Agent mode from the next message, Freebird keeps confirmation on. Chat mode never uses tools.",13.,c.dim));
                     ui.add_space(4.);
                     ui.label(text("VOICE",12.,c.accent).font(mono(12.)));
                     self.voices(ui,c);
+                    if self.private.is_none(){
+                        ui.label("Local vocabulary · one line per term");
+                        ui.label(text("Heard | Spelling | Pronunciation. Review corrected Freebird commands before sending.",13.,c.dim));
+                        ui.add(field(&mut self.dict_edit,"pasivity | Passivity | pass iv ity",3,c).char_limit(4096));
+                        for line in self.dict_edit.lines().take(3){
+                            if let Some(term)=line.split('|').nth(1){
+                                ui.label(format!("{} → {}",term.trim(),voice::correct(term.trim(),&self.dict_edit,true)));
+                            }
+                        }
+                        ui.label("Local examples · topic => preference or successful steps");
+                        ui.add(field(&mut self.example_edit,"One reviewed example per line. Avoid secrets.",3,c).char_limit(2000));
+                        ui.horizontal(|ui|{
+                            if ui.button("SAVE").clicked(){self.data.vocabulary=self.dict_edit.clone();self.data.examples=self.example_edit.clone();self.store();}
+                            if ui.button("RESET").clicked(){self.dict_edit.clear();self.example_edit.clear();self.data.vocabulary.clear();self.data.examples.clear();self.store();}
+                        });
+                        let enabled=&mut self.data.free_personal;
+                        if ui.checkbox(enabled,"Use reviewed examples in local Freebird").changed(){self.store();}
+                    }
                     ui.add_space(4.);
                     ui.label(text("CALLS",12.,c.accent).font(mono(12.)));
                     let push=self.data.push_to_talk;
@@ -3255,7 +3302,7 @@ impl App {
                     if !self.catalog.note.is_empty(){ui.label(text(&self.catalog.note,13.,c.accent));}
                 }
                 Dialog::Voices=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|self.voices(ui,c));}
-                Dialog::Freebird=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|self.freebird_setup(ui,c));}
+                Dialog::Reader=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|self.reader_ui(ui,c));},Dialog::Freebird=>{ScrollArea::vertical().max_height(tall).show(ui,|ui|self.freebird_setup(ui,c));}
                 Dialog::Rename=>{ui.add(field(&mut self.edit,"Name",1,c).char_limit(90));}
                 Dialog::Project(_)=>{
                     ui.label(text("Chats in a project follow its instructions and can use what was said in its other chats. Claude and ChatGPT models get the instructions, but never anything said to a local model.",14.,c.dim));
@@ -3296,7 +3343,7 @@ impl App {
                         Dialog::Custom=>{let url=self.cm_url.trim().to_string();if !url.is_empty(){self.add_custom(Source::Url(url),0);}return;}
                         Dialog::Voice=>{self.catalog.start_speech();return;}
                         Dialog::Freebird=>{self.begin_freebird(ctx);return;}
-                        Dialog::Memory|Dialog::Models|Dialog::Settings|Dialog::Connect|Dialog::Voices|Dialog::Help=>()
+                        Dialog::Reader|Dialog::Memory|Dialog::Models|Dialog::Settings|Dialog::Connect|Dialog::Voices|Dialog::Help=>()
                     }
                     self.dialog=None;
                 }
@@ -3307,7 +3354,7 @@ impl App {
                     let bytes=std::fs::metadata(&path).map(|m|m.len()).unwrap_or(0);
                     self.add_custom(Source::File(path),bytes);
                 }
-                if !matches!(d,Dialog::Memory|Dialog::Models|Dialog::Settings|Dialog::Connect|Dialog::Voices|Dialog::Help)&&ui.button("CANCEL").clicked(){self.dialog=None;}
+                if !matches!(d,Dialog::Reader|Dialog::Memory|Dialog::Models|Dialog::Settings|Dialog::Connect|Dialog::Voices|Dialog::Help)&&ui.button("CANCEL").clicked(){self.dialog=None;}
             });
         });
         if close || popup.should_close() {
@@ -3801,6 +3848,9 @@ impl eframe::App for App {
         if let Some(d) = self.dialog {
             self.modal(ctx, d);
         }
+        if self.dialog != Some(Dialog::Reader) {
+            self.reader = Default::default();
+        }
         // Keep capture exclusion active through the frame that drops the private chat.
         let exclude = private || self.private.is_some();
         if exclude {
@@ -3864,6 +3914,43 @@ mod privacy {
     use super::*;
     use std::fs;
 
+    #[test]
+    fn synthetic_ui_paste_and_reader_off() {
+        let dir = std::env::temp_dir().join(format!("emancipated-ui-{}", std::process::id()));
+        let ctx = Context::default();
+        setup(&ctx);
+        let (tx, rx) = mpsc::channel();
+        let (_, events) = mpsc::channel();
+        let mut a = App::with_channels(dir.clone(), tx, events);
+        a.focus = true;
+        for frame in 0..5 {
+            let mut raw = RawInput {
+                screen_rect: Some(rect(0., 0., 1170., 780.)),
+                ..Default::default()
+            };
+            if frame == 2 {
+                raw.events
+                    .push(egui::Event::Paste("a synthetic note".into()));
+            }
+            if frame == 3 {
+                a.dialog = Some(Dialog::Reader);
+            }
+            let out = ctx.run(raw, |ctx| {
+                CentralPanel::default().show(ctx, |ui| a.center(ui, ui.max_rect()));
+                if let Some(d) = a.dialog {
+                    a.modal(ctx, d);
+                }
+            });
+            assert!(!out.shapes.is_empty());
+        }
+        assert_eq!(a.input, "a synthetic note");
+        assert!(a.mic.is_none() && a.free.is_none() && rx.try_recv().is_err());
+        drop(a);
+        for name in ["instance.lock", "library.vault"] {
+            let _ = fs::remove_file(dir.join(name));
+        }
+        let _ = fs::remove_dir(dir);
+    }
     #[test]
     fn speech_waits_its_turn_and_never_approves() {
         let dir = std::env::temp_dir().join(format!("emancipated-voice-{}", std::process::id()));

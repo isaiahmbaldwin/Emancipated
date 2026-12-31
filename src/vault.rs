@@ -15,6 +15,13 @@ use zeroize::{Zeroize, Zeroizing};
 #[derive(Default, Serialize, Deserialize)]
 pub struct Library {
     #[serde(default)]
+    pub vocabulary: String,
+    #[serde(default)]
+    pub free_personal: bool,
+    #[serde(default)]
+    pub examples: String,
+
+    #[serde(default)]
     pub light: bool,
     pub chats: Vec<Chat>,
     pub memory: String,

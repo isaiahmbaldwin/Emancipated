@@ -1120,6 +1120,26 @@ impl Session {
         local: bool,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
+        Self::run(make, auto, learned, local, wake, true)
+    }
+    pub fn reviewed(
+        make: impl Fn() -> Result<Brain, String> + Send + 'static,
+        // Shared with the window, which saves it.
+        learned: Arc<Mutex<Learned>>,
+        local: bool,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        Self::run(make, false, learned, local, wake, false)
+    }
+    fn run(
+        make: impl Fn() -> Result<Brain, String> + Send + 'static,
+        auto: bool,
+        // Shared with the window, which saves it.
+        learned: Arc<Mutex<Learned>>,
+        local: bool,
+        wake: impl Fn() + Send + 'static,
+        record: bool,
+    ) -> Self {
         let (tasks, inbox) = mpsc::channel::<String>();
         let (approvals, answers) = mpsc::channel();
         let (out, events) = mpsc::channel();
@@ -1237,7 +1257,7 @@ impl Session {
                 let from = past.ceil_char_boundary(past.len().saturating_sub(2000));
                 past.drain(..from);
                 let waits = hands.asks;
-                {
+                if record {
                     let mut l = learned.lock().unwrap();
                     for n in hands.notes.drain(..) {
                         l.note(&n, local, 0);

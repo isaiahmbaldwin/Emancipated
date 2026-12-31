@@ -210,4 +210,45 @@ mod tests {
         }
         let _ = std::fs::remove_dir(dir);
     }
+
+    #[test]
+    fn dispatch_latency() {
+        for routed in [false, true] {
+            let (tx, rx) = mpsc::channel();
+            let (events, inbox) = mpsc::channel();
+            let ctx = Context::default();
+            let dir = std::env::temp_dir().join(format!(
+                "emancipated-dispatch-{}-{routed}",
+                std::process::id()
+            ));
+            let mut a = App::with_channels(dir.clone(), tx, inbox);
+            a.routed = routed;
+            a.data.no_learning = true;
+            a.input = "hello".into();
+            a.submit(&ctx, false);
+            let job = rx.recv().unwrap();
+            let mut samples = vec![];
+            for _ in 0..500 {
+                let now = std::time::Instant::now();
+                if let Some(out) = &job.route {
+                    out.send(Reply::Text("x".into())).unwrap()
+                } else {
+                    events.send(Reply::Text("x".into())).unwrap()
+                }
+                a.tick(&ctx);
+                samples.push(now.elapsed().as_nanos());
+            }
+            assert_eq!(a.chat().unwrap().turns[0].answer.len(), 500);
+            samples.sort();
+            println!(
+                "routed={routed} token to UI state ns p50={} p95={}",
+                samples[249], samples[474]
+            );
+            drop(a);
+            for name in ["instance.lock", "library.vault"] {
+                let _ = std::fs::remove_file(dir.join(name));
+            }
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
 }

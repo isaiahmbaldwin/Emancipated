@@ -135,6 +135,11 @@ impl Learned {
         if notes && !shown.is_empty() {
             out.push_str("What you know about this user:\n");
             for n in shown {
+                if let Some((topic, _)) = n.split_once("=>")
+                    && !words(topic).iter().any(|word| words(task).contains(word))
+                {
+                    continue;
+                }
                 out.push_str(&format!("- {n}\n"));
             }
         }
@@ -361,4 +366,13 @@ mod tests {
         l.absorb("DROP: 2\nADD: Moved to York\nDROP: 9", &known, false, 0);
         assert_eq!(l.facts(false, 0), ["Is vegetarian", "Moved to York"]);
     }
+}
+
+#[test]
+fn scoped_reviewed_example() {
+    let mut l = Learned::default();
+    l.note("calendar => prefer week view", true, 0);
+    assert!(l.brief("open calendar", true, true).contains("week view"));
+    assert!(!l.brief("open calculator", true, true).contains("week view"));
+    assert!(!l.brief("open calendar", false, true).contains("week view"));
 }

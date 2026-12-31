@@ -108,6 +108,7 @@ enum Cmd {
 }
 #[derive(Default)]
 struct Shared {
+    partial: std::sync::Mutex<String>,
     state: AtomicU8,
     // Loudness of the microphone or the spoken reply, 0 to 1000.
     level: AtomicU32,
@@ -119,6 +120,9 @@ pub struct Voice {
     shared: Arc<Shared>,
 }
 impl Voice {
+    pub fn partial(&self) -> String {
+        self.shared.partial.lock().unwrap().clone()
+    }
     pub fn installed(root: &Path) -> bool {
         root.join("runtime/whisper/whisper-cli.exe").is_file()
             && root.join("runtime/voice/sherpa-onnx-c-api.dll").is_file()
@@ -218,6 +222,10 @@ fn session(
     let mut clip = Zeroizing::new(Vec::<i16>::new());
     let pending = Arc::new(AtomicUsize::new(0));
     let current = Arc::new(AtomicU64::new(0)); // the newest guess
+    // At most one speculative decode. Its text is display-only. The final VAD
+    // decode supersedes it, so overlapping previews cannot duplicate commands.
+    let mut preview: Option<(u64, mpsc::Receiver<Option<String>>)> = None;
+    let mut sampled = 0usize;
     let mut guess: Option<Guess> = None;
     let mut last: Option<std::thread::JoinHandle<()>> = None;
     let mut ready = mode == Mode::Dictate;
@@ -315,6 +323,40 @@ fn session(
                 done = tail == 0;
             } else if !held {
                 clip.clear();
+            }
+        }
+        if !vad.active || muted || vad.quiet >= LULL || finishing {
+            if preview.take().is_some() && guess.is_none() {
+                current.fetch_add(1, Ordering::Relaxed);
+            }
+            sampled = 0;
+            shared.partial.lock().unwrap().clear();
+        } else if free && guess.is_none() && pending.load(Ordering::Relaxed) == 0 {
+            if let Some((epoch, rx)) = &preview
+                && let Ok(value) = rx.try_recv()
+            {
+                if *epoch == current.load(Ordering::Relaxed)
+                    && let Some(text) = value
+                {
+                    *shared.partial.lock().unwrap() = text;
+                }
+                preview = None;
+            }
+            if preview.is_none() && clip.len() >= sampled + RATE as usize * 2 {
+                sampled = clip.len();
+                let pcm =
+                    Zeroizing::new(clip[clip.len().saturating_sub(RATE as usize * 5)..].to_vec());
+                let (tx, rx) = mpsc::channel();
+                let epoch = current.load(Ordering::Relaxed);
+                let (hear, token) = (hear.clone(), current.clone());
+                preview = Some((epoch, rx));
+                std::thread::spawn(move || {
+                    let _ = tx.send(
+                        hear(&pcm, &|| token.load(Ordering::Relaxed) == epoch)
+                            .ok()
+                            .flatten(),
+                    );
+                });
             }
         }
         if let Some(g) = &mut guess
@@ -1225,7 +1267,7 @@ fn transcribe(
         // Encoding only as much audio as there is makes short turns much faster.
         .args(["-ac", &(pcm.len() / FRAME + 128).min(1500).to_string()])
         .args([
-            "-t", "6", "-nt", "-np", "-sns", "-otxt", "-of", "-", "-f", "-",
+            "-t", "2", "-nt", "-np", "-sns", "-otxt", "-of", "-", "-f", "-",
         ])
         .creation_flags(0x08000000)
         .stdin(Stdio::piped())
@@ -1606,4 +1648,69 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(voice.state(), State::Ready);
     }
+}
+
+// User-reviewed, one token in, one term out. Never recursively expand a rule.
+pub fn correct(input: &str, rules: &str, spoken: bool) -> String {
+    let mut result = String::new();
+    let mut token = String::new();
+    for c in input.chars().chain(['\0']) {
+        if c.is_alphanumeric() || c == '-' {
+            token.push(c);
+            continue;
+        }
+        if !token.is_empty() {
+            let word = rules.lines().take(128).find_map(|line| {
+                let mut parts = line.split('|').map(str::trim);
+                let heard = parts.next()?;
+                let spelling = parts.next()?;
+                let sound = parts.next().unwrap_or("");
+                let (key, value) = if spoken {
+                    (spelling, sound)
+                } else {
+                    (heard, spelling)
+                };
+                (key.eq_ignore_ascii_case(&token)
+                    && !value.is_empty()
+                    && value.len() <= 64
+                    && value
+                        .chars()
+                        .all(|v| v.is_alphanumeric() || v == '-' || spoken && v == ' '))
+                .then_some(value)
+            });
+            result.push_str(word.unwrap_or(&token));
+            token.clear();
+        }
+        if c != '\0' {
+            result.push(c);
+        }
+    }
+    result
+}
+#[test]
+fn corrections_are_exact_and_nonrecursive() {
+    let rules = "pasivity|Passivity|pass iv ity\nPassivity|other|\ncommand|open browser|";
+    assert_eq!(
+        correct("Show pasivity. PASIVITY! pasivityx command", rules, false),
+        "Show Passivity. Passivity! pasivityx command"
+    );
+    assert_eq!(correct("Passivity!", rules, true), "pass iv ity!");
+}
+
+#[test]
+fn held_out_phrases() {
+    let rules = "pasivity|Passivity|pass iv ity\nhectofoam|Hectoform|heck to form";
+    let set = [
+        ("Open pasivity.", "Open Passivity."),
+        ("Show hectofoam", "Show Hectoform"),
+        ("Where is PASIVITY?", "Where is Passivity?"),
+        ("Show the calendar", "Show the calendar"),
+        ("pasivityx", "pasivityx"),
+    ];
+    let score = |dict| {
+        set.iter()
+            .filter(|(src, want)| correct(src, dict, false) == *want)
+            .count()
+    };
+    assert_eq!((score(""), score(rules)), (2, 5));
 }
