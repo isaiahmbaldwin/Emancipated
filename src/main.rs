@@ -1693,7 +1693,7 @@ impl App {
                 color,
             );
             p.text(
-                row.left_center() + vec2(36., 0.),
+                row.left_center() + vec2(36., -1.),
                 Align2::LEFT_CENTER,
                 name,
                 ui_font(14.),
@@ -1701,7 +1701,7 @@ impl App {
             );
             if i < 2 && w >= 230. {
                 p.text(
-                    row.right_center() - vec2(10., 0.),
+                    row.right_center() - vec2(10., 1.),
                     Align2::RIGHT_CENTER,
                     if i == 0 { "Ctrl+N" } else { "Ctrl+Shift+S" },
                     FontId::proportional(12.),
@@ -1756,7 +1756,7 @@ impl App {
             ink,
         );
         p.text(
-            settings.left_center() + vec2(36., 0.),
+            settings.left_center() + vec2(36., -1.),
             Align2::LEFT_CENTER,
             "Settings",
             ui_font(14.),
@@ -2089,7 +2089,7 @@ impl App {
         // CHAT | AGENT, saved per chat.
         let agent = self.agent_mode();
         let p = ui.painter().clone();
-        let track = Rect::from_center_size(r.center() + vec2(22., 0.), vec2(148., 36.));
+        let track = Rect::from_center_size(r.center(), vec2(148., 36.));
         let mut mode = usize::from(agent);
         segments(
             ui,
@@ -2104,7 +2104,7 @@ impl App {
             self.set_agent(mode == 1);
         }
         let on = self.voice.is_some();
-        let call = Rect::from_center_size(pos2(track.left() - 27., r.center().y), vec2(38., 38.));
+        let call = rect(r.left(), y, 38., 38.);
         let resp = mouse(ui, "voice", call).on_hover_text(if on {
             "Hang up"
         } else {
@@ -2157,32 +2157,43 @@ impl App {
         } else {
             "Dictate your message. Speech stays on this PC"
         });
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Dictation"));
+        resp.widget_info(|| {
+            WidgetInfo::labeled(
+                WidgetType::Button,
+                true,
+                if self.mic.is_some() {
+                    "Stop dictating"
+                } else {
+                    "Dictate message"
+                },
+            )
+        });
         let hot = self.mic.as_ref().map(|m| (m.state(), m.level()));
         if let Some((_, level)) = hot {
             let level = ctx.animate_value_with_time(Id::new("mic-level"), level, 0.08);
             glow(&p, seg.center(), 24. + 26. * level, c.accent);
-            p.rect_filled(seg, 0, c.pick);
         }
-        p.rect_stroke(
-            seg,
-            8,
-            Stroke::new(
-                1.0_f32,
-                if resp.hovered() || resp.has_focus() {
-                    c.accent
-                } else {
-                    c.edge
-                },
-            ),
-            StrokeKind::Inside,
+        let radius = (seg.height().min(seg.width()) * 0.5 - 2.).min(17.);
+        p.circle_filled(
+            seg.center(),
+            radius,
+            if hot.is_some() {
+                c.pick
+            } else if resp.hovered() {
+                c.edge
+            } else {
+                c.fill
+            },
         );
-        let color = match hot {
-            Some(_) => Color32::BLACK,
-            None if resp.hovered() => c.accent,
-            None => c.dim,
-        };
-        glyph(&p, seg.center(), Glyph::Mic, color);
+        if resp.has_focus() {
+            p.circle_stroke(seg.center(), radius + 1., Stroke::new(1.5_f32, c.accent));
+        }
+        glyph(
+            &p,
+            seg.center(),
+            Glyph::Mic,
+            if hot.is_some() { Color32::BLACK } else { c.ink },
+        );
         if resp.clicked() {
             self.toggle_mic(&ctx);
             if self.free.is_some() {
@@ -2213,19 +2224,19 @@ impl App {
         let enter = self.dialog.is_none()
             && focused
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-        p.rect_filled(r.expand(4.), 18, c.soft.gamma_multiply(0.18));
-        p.rect_filled(r, 14, c.soft.gamma_multiply(0.82));
+        p.rect_filled(r.expand(4.), 28, c.soft.gamma_multiply(0.18));
+        p.rect_filled(r, 24, c.soft.gamma_multiply(0.82));
         if focused {
             p.rect_stroke(
                 r.expand(2.),
-                16,
+                26,
                 Stroke::new(3.0_f32, accent.gamma_multiply(0.06)),
                 StrokeKind::Outside,
             );
         }
         p.rect_stroke(
             r,
-            14,
+            24,
             Stroke::new(
                 1.0_f32,
                 if focused {
@@ -2265,7 +2276,7 @@ impl App {
                     self.focus = false;
                 }
             });
-        let y = r.bottom() - 27.;
+        let y = r.bottom() - 29.;
         let wide = r.width() > 700.;
         // The model, shortened if its name does not fit beside the rest.
         let name = self.model_name(self.model);
@@ -2279,13 +2290,13 @@ impl App {
         if shown != name {
             shown.push('…');
         }
-        let model = rect(r.left() + 12., y - 15., size(&shown) + 58., 30.);
+        let model = rect(r.left() + 14., y - 15., size(&shown) + 58., 30.);
         let resp = mouse(ui, "models", model).on_hover_text("Choose the model");
         let color = if resp.hovered() { accent } else { c.ink };
         resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Choose model"));
         p.rect_stroke(
             model,
-            7,
+            15,
             Stroke::new(
                 1.0_f32,
                 if resp.hovered() || resp.has_focus() {
@@ -2365,33 +2376,61 @@ impl App {
         }
         if self.streaming() {
             let n = self.chat().unwrap().pending.len();
-            let queue = rect(r.right() - 251., y - 15., 86., 30.);
-            let now = rect(r.right() - 159., y - 15., 73., 30.);
-            if control(ui, "queue", queue, &format!("Queue {n}/8"), c)
+            let queue = rect(r.right() - 220., y - 15., 86., 30.);
+            let now = rect(r.right() - 128., y - 15., 73., 30.);
+            let follow_up = |id: &str, area: Rect, label: &str| {
+                let hit = mouse(ui, id, area);
+                hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+                if hit.hovered() {
+                    p.rect_filled(area, 15, c.fill);
+                }
+                p.rect_stroke(
+                    area,
+                    15,
+                    Stroke::new(
+                        1.0_f32,
+                        if hit.has_focus() || hit.hovered() {
+                            accent
+                        } else {
+                            c.edge
+                        },
+                    ),
+                    StrokeKind::Inside,
+                );
+                p.text(
+                    area.center() - vec2(0., 1.),
+                    Align2::CENTER_CENTER,
+                    label,
+                    ui_font(13.),
+                    c.ink,
+                );
+                hit
+            };
+            if follow_up("queue", queue, &format!("Queue {n}/8"))
                 .on_hover_text("Enter · Follow up after this answer")
                 .clicked()
                 || enter
             {
                 self.enqueue(&ctx, false);
             }
-            if control(ui, "now", now, "Send now", c)
+            if follow_up("now", now, "Send now")
                 .on_hover_text("Keep the partial answer and run this follow-up next")
                 .clicked()
             {
                 self.enqueue(&ctx, true);
             }
         } else {
-            self.mic_button(ui, rect(r.right() - 126., y - 15., 38., 30.));
+            self.mic_button(ui, rect(r.right() - 92., y - 19., 38., 38.));
         }
-        let button = rect(r.right() - 80., y - 15., 68., 30.);
+        let button = rect(r.right() - 48., y - 19., 38., 38.);
         let send = mouse(ui, "send", button).on_hover_text(if self.busy {
             "Stop · Esc"
         } else {
             "Send · Enter"
         });
-        p.rect_filled(
-            button,
-            7,
+        p.circle_filled(
+            button.center(),
+            17.,
             if self.busy {
                 c.down
             } else if send.hovered() {
@@ -2402,22 +2441,24 @@ impl App {
         );
         let label = if self.busy { "Stop" } else { "Send" };
         send.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
-        let color = if send.hovered() || self.busy {
+        if send.has_focus() {
+            p.circle_stroke(button.center(), 19., Stroke::new(1.5_f32, accent));
+        }
+        let color = if self.busy {
+            if self.data.light {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            }
+        } else if send.hovered() {
             Color32::BLACK
         } else {
             c.page
         };
         glyph(
             &p,
-            button.left_center() + vec2(15., 0.),
+            button.center(),
             if self.busy { Glyph::Stop } else { Glyph::Send },
-            color,
-        );
-        p.text(
-            button.center() + vec2(9., 0.),
-            Align2::CENTER_CENTER,
-            label,
-            ui_font(13.),
             color,
         );
         if self.busy {
@@ -3922,7 +3963,7 @@ fn segments(
             c.dim
         };
         p.text(
-            hit.rect.center(),
+            hit.rect.center() - vec2(0., 1.),
             Align2::CENTER_CENTER,
             label,
             ui_font(14.),
@@ -3930,7 +3971,7 @@ fn segments(
         );
         if !covered && hit.rect.intersects(thumb) {
             p.with_clip_rect(thumb.intersect(ui.clip_rect())).text(
-                hit.rect.center(),
+                hit.rect.center() - vec2(0., 1.),
                 Align2::CENTER_CENTER,
                 label,
                 ui_font(14.),
@@ -3967,8 +4008,9 @@ enum Glyph {
 }
 fn glyph(p: &Painter, at: Pos2, kind: Glyph, color: Color32) {
     let size = match kind {
-        Glyph::Plus => 22.,
-        Glyph::New | Glyph::Studio | Glyph::Bird => 20.,
+        Glyph::Plus => 20.,
+        Glyph::Call | Glyph::Private | Glyph::End | Glyph::Mic => 16.,
+        Glyph::New | Glyph::Studio | Glyph::Bird => 18.,
         Glyph::Send | Glyph::Stop | Glyph::Copy | Glyph::Retry | Glyph::Search => 16.,
         _ => 18.,
     };
