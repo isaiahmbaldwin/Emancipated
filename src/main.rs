@@ -1686,14 +1686,12 @@ impl App {
             } else {
                 c.ink
             };
-            if i < 2 {
-                glyph(
-                    &p,
-                    row.left_center() + vec2(18., 0.),
-                    if i == 0 { Glyph::New } else { Glyph::Studio },
-                    color,
-                );
-            }
+            glyph(
+                &p,
+                row.left_center() + vec2(18., 0.),
+                [Glyph::New, Glyph::Studio, Glyph::Bird][i],
+                color,
+            );
             p.text(
                 row.left_center() + vec2(36., 0.),
                 Align2::LEFT_CENTER,
@@ -1966,29 +1964,81 @@ impl App {
         if open.clicked() {
             self.collapsed = false;
         }
-        if control(
-            ui,
-            "rail-plus",
-            rect(r.left() + 9., r.top() + 72., r.width() - 18., 38.),
-            "+",
-            c,
-        )
-        .on_hover_text("New chat")
-        .clicked()
+        open.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Expand sidebar"));
+        let private = self.private.is_some();
+        let ctx = ui.ctx().clone();
+        for (i, (icon, name, tip)) in [
+            (
+                Glyph::Plus,
+                if private {
+                    "New private chat"
+                } else {
+                    "New chat"
+                },
+                "New chat · Ctrl+N",
+            ),
+            (Glyph::Studio, "Studio", "Studio · Ctrl+Shift+S"),
+            (Glyph::Bird, "Freebird", "Freebird · Ctrl+Shift+Space"),
+            (Glyph::Settings, "Settings", "Settings"),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            self.switch(ui.ctx(), self.private.is_some(), None);
-        }
-        let studio = control(
-            ui,
-            "rail-studio",
-            rect(r.left() + 3., r.top() + 120., r.width() - 6., 36.),
-            "Studio",
-            c,
-        )
-        .on_hover_text("Studio · Ctrl+Shift+S");
-        studio.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Studio"));
-        if studio.clicked() {
-            self.open_studio();
+            let center = pos2(
+                mark.x,
+                if i == 3 {
+                    r.bottom() - 26.
+                } else {
+                    r.top() + 82. + i as f32 * 44.
+                },
+            );
+            let area = Rect::from_center_size(center, vec2(40., 40.));
+            let disabled = i == 2 && (private || self.studio.is_some())
+                || i < 3 && self.studio.as_ref().is_some_and(|s| s.busy());
+            let active = i == 1 && self.studio.is_some()
+                || i == 0 && self.studio.is_none() && self.active.is_none();
+            let hit = mouse(ui, ("rail", i), area).on_hover_text(if disabled {
+                "Unavailable during this session"
+            } else if private && i == 0 {
+                "New private chat · Ctrl+N"
+            } else {
+                tip
+            });
+            hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, !disabled, name));
+            if !disabled && (active || hit.hovered() || hit.has_focus()) {
+                p.rect_filled(
+                    area,
+                    10,
+                    if active {
+                        c.pick.gamma_multiply(0.13)
+                    } else {
+                        c.fill
+                    },
+                );
+            }
+            if hit.has_focus() {
+                p.rect_stroke(area, 10, Stroke::new(1.0_f32, c.accent), StrokeKind::Inside);
+            }
+            glyph(
+                &p,
+                center,
+                icon,
+                if disabled {
+                    c.dim
+                } else if active || hit.hovered() {
+                    c.accent
+                } else {
+                    c.ink
+                },
+            );
+            if !disabled && hit.clicked() {
+                match i {
+                    0 => self.switch(&ctx, private, None),
+                    1 => self.open_studio(),
+                    2 => self.open_freebird(&ctx),
+                    _ => self.dialog = Some(Dialog::Settings),
+                }
+            }
         }
     }
 
@@ -2039,81 +2089,50 @@ impl App {
         // CHAT | AGENT, saved per chat.
         let agent = self.agent_mode();
         let p = ui.painter().clone();
-        let mut x = r.center().x - 99.;
-        for (label, on, w) in [("Chat", false, 72.), ("Agent", true, 72.)] {
-            let seg = rect(x, y, w, 38.);
-            let resp = mouse(ui, ("mode", on), seg).on_hover_text(if on {
-                "Agent: can use files, commands and the web on this PC"
-            } else {
-                "Chat: text only, no tools, no network"
-            });
-            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
-            p.rect_filled(seg.shrink(1.), 8, if on == agent { c.pick } else { c.card });
-            if resp.hovered() || resp.has_focus() {
-                p.rect_stroke(seg, 8, Stroke::new(1.0_f32, c.accent), StrokeKind::Inside);
-            }
-            p.text(
-                seg.center(),
-                Align2::CENTER_CENTER,
-                label,
-                ui_font(14.),
-                if on == agent { Color32::BLACK } else { c.dim },
-            );
-            if resp.clicked() && !self.busy {
-                self.set_agent(on);
-            }
-            x += w - 1.;
+        let track = Rect::from_center_size(r.center() - vec2(24., 0.), vec2(158., 38.));
+        let mut mode = usize::from(agent);
+        segments(
+            ui,
+            "conversation-mode",
+            track,
+            &["Chat", "Agent"],
+            &mut mode,
+            !self.busy,
+            c,
+        );
+        if mode != usize::from(agent) {
+            self.set_agent(mode == 1);
         }
-        let seg = rect(x + 9., y, 46., 38.);
         let on = self.voice.is_some();
-        let resp = mouse(ui, "voice", seg).on_hover_text(if on {
+        let call = Rect::from_center_size(pos2(track.right() + 29., r.center().y), vec2(38., 38.));
+        let resp = mouse(ui, "voice", call).on_hover_text(if on {
             "Hang up"
         } else {
-            "Talk out loud, like a phone call. Speech stays on this PC"
+            "Start a local voice call"
         });
-        p.rect_filled(seg, 0, if on { c.pick } else { c.page });
-        p.rect_stroke(
-            seg,
-            8,
-            Stroke::new(
-                1.0_f32,
-                if resp.hovered() || resp.has_focus() {
-                    c.accent
-                } else {
-                    c.edge
-                },
-            ),
-            StrokeKind::Inside,
-        );
-        let color = match on {
-            true => Color32::BLACK,
-            false if resp.hovered() => c.accent,
-            false => c.dim,
-        };
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Voice call"));
-        glyph(
-            &p,
-            seg.center(),
-            if on { Glyph::End } else { Glyph::Call },
-            color,
-        );
+        resp.widget_info(|| {
+            WidgetInfo::labeled(
+                WidgetType::Button,
+                !self.busy,
+                if on { "Hang up" } else { "Voice call" },
+            )
+        });
+        round_action(&p, &resp, if on { Glyph::End } else { Glyph::Call }, on, c);
         if resp.clicked() && !self.busy {
             self.toggle_voice(ui.ctx());
         }
         let private = self.private.is_some();
-        let toggle = rect(r.right() - 46., y, 46., 38.);
-        p.rect_filled(toggle, 0, c.page);
-        let resp = control(ui, "incog", toggle, "", c);
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Incognito"));
-        let color = match private {
-            true => Color32::BLACK,
-            false if resp.hovered() => c.accent,
-            false => c.ink,
-        };
-        if private {
-            p.rect_filled(toggle, 0, c.accent);
-        }
-        glyph(&p, toggle.center(), Glyph::Private, color);
+        let toggle = rect(r.right() - 38., y, 38., 38.);
+        let resp = mouse(ui, "incog", toggle);
+        resp.widget_info(|| {
+            WidgetInfo::selected(
+                WidgetType::Checkbox,
+                self.vault.is_some(),
+                private,
+                "Incognito",
+            )
+        });
+        round_action(&p, &resp, Glyph::Private, private, c);
         let tip = if self.busy {
             "Stop generating first"
         } else if self.vault.is_none() {
@@ -3306,7 +3325,17 @@ impl App {
         });
     }
     fn settings_page(&mut self, ui: &mut Ui, ctx: &Context, c: Palette, tall: f32) {
-        let height = tall.min(530.);
+        let height = tall.min(550.);
+        // Reserve the whole page independently of each section's scrollable content.
+        let (bounds, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let mut pane = ui.new_child(
+            UiBuilder::new()
+                .max_rect(bounds)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        pane.shrink_clip_rect(bounds);
+        let ui = &mut pane;
         ui.horizontal_top(|ui|{
             ui.allocate_ui_with_layout(vec2(145.,height),Layout::top_down(Align::Min),|ui|{
                ui.spacing_mut().item_spacing.y=4.;
@@ -3324,17 +3353,13 @@ impl App {
             ui.add_space(9.);
             ui.vertical(|ui|{
              ui.set_width(ui.available_width());
-             ScrollArea::vertical().id_salt(("section",self.settings_tab)).max_height(height).show(ui,|ui|match self.settings_tab{
+             ScrollArea::vertical().id_salt(("section",self.settings_tab)).auto_shrink([false,false]).max_height(height).show(ui,|ui|match self.settings_tab{
               0=>{
                 ui.label(text("Appearance",14.,c.accent).font(ui_font(14.)));
                 let mut mode=if self.data.follow_system{2}else{usize::from(self.data.light)};
                 let before=mode;
-                ui.horizontal(|ui|{
-                 for (i,name) in ["Dark","Light","System"].iter().enumerate(){
-                  if i==0 {let (r,_)=ui.allocate_exact_size(vec2(20.,28.),Sense::hover());glyph(ui.painter(),r.center(),if self.data.light{Glyph::Sun}else{Glyph::Moon},c.dim);}
-                  ui.selectable_value(&mut mode,i,*name);
-                 }
-                });
+                let (track,_)=ui.allocate_exact_size(vec2(258.,38.),Sense::hover());
+                segments(ui,"appearance",track,&["Dark","Light","System"],&mut mode,true,c);
                 if before!=mode{
                     self.data.follow_system=mode==2;
                     self.data.light=mode==1||mode==2&&ctx.input(|i|i.raw.system_theme==Some(Theme::Light));
@@ -3417,7 +3442,7 @@ self.connections(ui,c);}
             // Lists get the room the window has. Questions stay small.
             let long=matches!(d,Dialog::Reader|Dialog::Settings|Dialog::Models|Dialog::Memory|Dialog::Skill(_)|Dialog::Freebird|Dialog::Voices);
             let screen=ctx.content_rect().size();
-            ui.set_width(if long{(screen.x-90.).clamp(475.,720.)}else{475.});
+            ui.set_width(if d==Dialog::Settings{(screen.x-90.).min(820.)}else if long{(screen.x-90.).clamp(475.,720.)}else{475.});
             let tall=(screen.y-170.).min(860.);
             // The scroll bar gets its own space instead of covering the cards.
             ui.spacing_mut().scroll.floating_allocated_width=12.;
@@ -3684,17 +3709,10 @@ fn brief(s: &str, n: usize) -> String {
 // One line of the sidebar's list, and the title above a group of them.
 fn list_row(ui: &mut Ui, w: f32, inset: f32, name: &str, on: bool, c: Palette) -> Response {
     let (row, response) = ui.allocate_exact_size(vec2(w, 38.), Sense::click());
-    if on || response.hovered() {
+    if on || response.hovered() || response.has_focus() {
         let band = row.shrink2(vec2(8., 2.));
         ui.painter()
-            .rect_filled(band, 4, if on { c.fill } else { c.soft });
-        if on {
-            ui.painter().rect_filled(
-                rect(band.left(), band.top() + 7., 3., band.height() - 14.),
-                1,
-                c.accent,
-            );
-        }
+            .rect_filled(band, 8, if on { c.fill } else { c.soft });
     }
     ui.painter()
         .with_clip_rect(ui.clip_rect().intersect(row.shrink2(vec2(16., 0.))))
@@ -3797,7 +3815,133 @@ fn cross(ui: &mut Ui, tip: &str, c: Palette) -> bool {
     );
     resp.clicked()
 }
+fn round_action(p: &Painter, hit: &Response, icon: Glyph, active: bool, c: Palette) {
+    let center = hit.rect.center();
+    p.circle_filled(
+        center,
+        19.,
+        if active {
+            c.pick
+        } else if hit.hovered() {
+            c.fill
+        } else {
+            c.soft
+        },
+    );
+    if hit.has_focus() {
+        p.circle_stroke(center, 18., Stroke::new(1.5_f32, c.accent));
+    }
+    glyph(
+        p,
+        center,
+        icon,
+        if active {
+            Color32::BLACK
+        } else if hit.hovered() {
+            c.accent
+        } else {
+            c.ink
+        },
+    );
+}
+
+fn segments(
+    ui: &Ui,
+    key: &str,
+    track: Rect,
+    labels: &[&str],
+    selected: &mut usize,
+    enabled: bool,
+    c: Palette,
+) {
+    let p = ui.painter();
+    let inner = track.shrink(3.);
+    let step = inner.width() / labels.len() as f32;
+    let mut hits = Vec::with_capacity(labels.len());
+    for i in 0..labels.len() {
+        let area = rect(
+            inner.left() + i as f32 * step,
+            inner.top(),
+            step,
+            inner.height(),
+        );
+        let mut hit = mouse(ui, (key, i), area);
+        if key == "conversation-mode" {
+            hit = hit.on_hover_text(if i == 0 {
+                "Chat without tools"
+            } else {
+                "Agent can use files, commands and web tools"
+            });
+        }
+        if enabled {
+            if hit.clicked() {
+                *selected = i;
+            }
+            if hit.has_focus() {
+                let delta = ui.input_mut(|input| {
+                    if input.consume_key(Modifiers::NONE, Key::ArrowRight) {
+                        1
+                    } else if input.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+                        -1
+                    } else {
+                        0
+                    }
+                });
+                if delta != 0 {
+                    *selected = i.saturating_add_signed(delta).min(labels.len() - 1);
+                    ui.memory_mut(|m| m.request_focus(ui.id().with((key, *selected))));
+                }
+            }
+        }
+        hits.push(hit);
+    }
+    let t = ui
+        .ctx()
+        .animate_value_with_time(ui.id().with((key, "thumb")), *selected as f32, 0.16);
+    let thumb = rect(inner.left() + t * step, inner.top(), step, inner.height());
+    p.rect_filled(track, 19, c.soft);
+    p.rect_filled(thumb, 16, c.pick);
+    for (i, (hit, &label)) in hits.iter().zip(labels).enumerate() {
+        hit.widget_info(|| {
+            WidgetInfo::selected(WidgetType::RadioButton, enabled, i == *selected, label)
+        });
+        if hit.has_focus() {
+            p.rect_stroke(
+                hit.rect.expand(2.),
+                18,
+                Stroke::new(1.5_f32, c.accent),
+                StrokeKind::Inside,
+            );
+        }
+        let covered = thumb.contains(hit.rect.center()) && (t - i as f32).abs() < 0.001;
+        let color = if covered {
+            Color32::BLACK
+        } else if hit.hovered() {
+            c.ink
+        } else {
+            c.dim
+        };
+        p.text(
+            hit.rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            ui_font(15.),
+            color,
+        );
+        if !covered && hit.rect.intersects(thumb) {
+            p.with_clip_rect(thumb.intersect(ui.clip_rect())).text(
+                hit.rect.center(),
+                Align2::CENTER_CENTER,
+                label,
+                ui_font(15.),
+                Color32::BLACK,
+            );
+        }
+    }
+}
+
 // lucide-static 0.468.0. See fonts/lucide-LICENSE.txt.
+#[derive(Clone, Copy)]
 enum Glyph {
     New,
     Studio,
@@ -3811,8 +3955,8 @@ enum Glyph {
     Copy,
     Retry,
     Search,
-    Sun,
-    Moon,
+    Plus,
+    Bird,
     Call,
     End,
     Private,
@@ -3823,7 +3967,8 @@ enum Glyph {
 }
 fn glyph(p: &Painter, at: Pos2, kind: Glyph, color: Color32) {
     let size = match kind {
-        Glyph::New | Glyph::Studio => 20.,
+        Glyph::Plus => 22.,
+        Glyph::New | Glyph::Studio | Glyph::Bird => 20.,
         Glyph::Send | Glyph::Stop | Glyph::Copy | Glyph::Retry | Glyph::Search => 16.,
         _ => 18.,
     };
@@ -3840,11 +3985,11 @@ fn glyph(p: &Painter, at: Pos2, kind: Glyph, color: Color32) {
         Glyph::Copy => '\u{e0a2}',     // copy
         Glyph::Retry => '\u{e14b}',    // rotate-ccw
         Glyph::Search => '\u{e154}',   // search
-        Glyph::Sun => '\u{e17b}',      // sun
-        Glyph::Moon => '\u{e121}',     // moon
+        Glyph::Plus => '\u{e140}',
+        Glyph::Bird => '\u{e3c8}',
         Glyph::Call => '\u{e136}',     // phone
         Glyph::End => '\u{e13b}',      // phone-off
-        Glyph::Private => '\u{e20c}',  // glasses
+        Glyph::Private => '\u{e0bf}',  // eye-off
         Glyph::Folder => '\u{e0dc}',   // folder
         Glyph::Collapse => '\u{e21b}', // panel-left-close
         Glyph::Close => '\u{e1b1}',    // x
@@ -4299,6 +4444,92 @@ mod privacy {
         drop(app);
         let _ = std::fs::remove_dir_all(dir);
     }
+    #[test]
+    fn settings_stays_fixed_across_tabs() {
+        let (tx, _rx) = mpsc::channel();
+        let mut app = App::with_channels(
+            std::env::temp_dir().join("emancipated-layout-fixture"),
+            tx,
+            mpsc::channel().1,
+        );
+        app.dialog = Some(Dialog::Settings);
+        let id = Id::new(("dialog", std::mem::discriminant(&Dialog::Settings)));
+        for (w, h) in [(810., 600.), (1170., 780.)] {
+            for light in [false, true] {
+                let ctx = Context::default();
+                setup(&ctx);
+                app.data.light = light;
+                apply_theme(&ctx, light, app.pal().accent);
+                let mut expected = None;
+                for tab in [0, 1, 2, 3, 4, 5, 0] {
+                    app.settings_tab = tab;
+                    for frame in 0..4 {
+                        let _ = ctx.run(
+                            RawInput {
+                                screen_rect: Some(rect(0., 0., w, h)),
+                                ..Default::default()
+                            },
+                            |ctx| app.modal(ctx, Dialog::Settings),
+                        );
+                        let bounds = ctx.memory(|m| m.area_rect(id)).unwrap();
+                        if expected.is_some() || frame == 3 {
+                            assert_eq!(
+                                bounds,
+                                *expected.get_or_insert(bounds),
+                                "tab {tab}, frame {frame}"
+                            );
+                            assert!(rect(0., 0., w, h).contains_rect(bounds));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mode_keyboard_navigation() {
+        let ctx = Context::default();
+        setup(&ctx);
+        let mut mode = 0;
+        for key in [None, Some(Key::ArrowRight), Some(Key::ArrowLeft)] {
+            let events = key
+                .map(|key| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .into_iter()
+                .collect();
+            let _ = ctx.run(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        segments(
+                            ui,
+                            "conversation-mode",
+                            rect(10., 10., 158., 38.),
+                            &["Chat", "Agent"],
+                            &mut mode,
+                            true,
+                            palette(false),
+                        );
+                        if key.is_none() {
+                            ui.memory_mut(|m| {
+                                m.request_focus(ui.id().with(("conversation-mode", 0usize)))
+                            });
+                        }
+                    });
+                },
+            );
+            assert_eq!(mode, usize::from(key == Some(Key::ArrowRight)));
+        }
+    }
+
     // Clicks through the windows by what their buttons say.
     #[test]
     fn edits_and_clears_what_it_learned() {
