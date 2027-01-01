@@ -220,39 +220,6 @@ impl Studio {
     fn motion(&self) -> bool {
         matches!(self.index, 1 | 3)
     }
-    /// A finished result for the README pictures. Starts no worker.
-    #[cfg(test)]
-    pub fn staged(
-        index: usize,
-        prompt: &str,
-        rgba: Vec<u8>,
-        size: [usize; 2],
-        count: usize,
-    ) -> Self {
-        let mut st = Self::blank(PathBuf::new());
-        st.private = false;
-        st.index = index;
-        st.prompt = prompt.into();
-        st.info = json!({"ready": vec![true; st.cat.len()], "free": 6120});
-        st.status = "Ready · Export to save".into();
-        // One frame stands in for all of a clip.
-        let rgba = Zeroizing::new(rgba.repeat(count));
-        st.result = Some(Picture {
-            blob: Default::default(),
-            rgba,
-            size,
-            count,
-        });
-        st
-    }
-    #[cfg(test)]
-    pub fn ask_import(&mut self, path: &str) {
-        self.import = Some(path.into());
-        self.confirm = Some("import");
-        self.result = None;
-        self.prompt.clear();
-        self.status.clear();
-    }
     fn video(&self, j: usize) -> bool {
         self.cat[j]["video"].as_bool().unwrap_or(j % 2 == 1)
     }
@@ -906,6 +873,40 @@ impl App {
     }
 }
 
+#[cfg(test)]
+impl Studio {
+    /// A finished result for the README pictures. Starts no worker.
+    pub fn staged(
+        index: usize,
+        prompt: &str,
+        rgba: Vec<u8>,
+        size: [usize; 2],
+        count: usize,
+    ) -> Self {
+        let mut st = Self::blank(PathBuf::new());
+        st.private = false;
+        st.index = index;
+        st.prompt = prompt.into();
+        st.info = json!({"ready": vec![true; st.cat.len()], "free": 6120});
+        st.status = "Ready · Export to save".into();
+        // One frame stands in for all of a clip.
+        let rgba = Zeroizing::new(rgba.repeat(count));
+        st.result = Some(Picture {
+            blob: Default::default(),
+            rgba,
+            size,
+            count,
+        });
+        st
+    }
+    pub fn ask_import(&mut self, path: &str) {
+        self.import = Some(path.into());
+        self.confirm = Some("import");
+        self.result = None;
+        self.prompt.clear();
+        self.status.clear();
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
