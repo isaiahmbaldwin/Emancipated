@@ -121,3 +121,39 @@ pub fn unclip(hwnd: isize) {
         SetWindowRgn(hwnd as _, std::ptr::null_mut(), 1);
     }
 }
+
+/// The model menu. Windows draws it, since the bar's own window is cut to its outline.
+pub fn choose(owner: isize, rows: &[(&str, bool, bool)], current: usize) -> Option<usize> {
+    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::*};
+    unsafe {
+        let menu = CreatePopupMenu();
+        for (i, (name, claude, ready)) in rows.iter().enumerate() {
+            if i > 0 && rows[i - 1].1 != *claude {
+                AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            }
+            let plan = if *claude {
+                "Claude plan"
+            } else {
+                "ChatGPT plan"
+            };
+            let note = if *ready { plan } else { "not installed" };
+            let label: Vec<u16> = format!("{name}\t{note}\0").encode_utf16().collect();
+            let on = if *ready { MF_STRING } else { MF_GRAYED };
+            let tick = if i == current { MF_CHECKED } else { 0 };
+            AppendMenuW(menu, on | tick, i + 1, label.as_ptr());
+        }
+        let mut at: POINT = std::mem::zeroed();
+        GetCursorPos(&mut at);
+        let picked = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY,
+            at.x,
+            at.y,
+            0,
+            owner as _,
+            std::ptr::null(),
+        );
+        DestroyMenu(menu);
+        (picked as usize).checked_sub(1)
+    }
+}

@@ -110,7 +110,7 @@ def freebird():
     save('freebird', scene)
 
 
-for name in ('home', 'chat', 'agent', 'models', 'studio', 'video', 'import', 'light'):
+for name in ('home', 'chat', 'agent', 'models', 'studio', 'video', 'import', 'light', 'freebird-setup'):
     save(name, load(name))
 freebird()
 frames = [f.to_image().resize((624, 360), Image.LANCZOS) for f in av.open(clip).decode(video=0)][::2]

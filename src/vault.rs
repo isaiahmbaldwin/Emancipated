@@ -20,14 +20,14 @@ pub struct Library {
     pub vocabulary: String,
     #[serde(default)]
     pub brave_alias: bool,
+    // Freebird listens as soon as it opens, for the chosen plan model.
     #[serde(default)]
-    pub free_voice: bool,
+    pub free_listen: bool,
     #[serde(default)]
     pub hide_studio: bool,
+    // Freebird's model may see `examples`.
     #[serde(default)]
-    pub voice_chat_file: Option<String>,
-    #[serde(default)]
-    pub free_personal: bool,
+    pub share_examples: bool,
     #[serde(default)]
     pub examples: String,
 
@@ -50,7 +50,7 @@ pub struct Library {
     // Index into voice::VOICES.
     #[serde(default)]
     pub voice: usize,
-    // What runs Freebird: a place in freebird::CLOUD, or LOCAL plus a model.
+    // What runs Freebird: a place in freebird::CLOUD.
     #[serde(default)]
     pub brain: usize,
     // What Freebird has picked up from the user's tasks.
@@ -144,28 +144,6 @@ impl Vault {
             .is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
     }
 
-    // Only a startup preference. Never open an audio device during profile load.
-    // Keep the preference user-bound, separate from a running session's mute state.
-    pub fn set_voice_startup(&self, enabled: bool) -> io::Result<()> {
-        let choice = if enabled {
-            "local-chat:on"
-        } else {
-            "local-chat:off"
-        };
-        let tmp = self.dir.join("freebird-startup.tmp");
-        fs::write(&tmp, protect(choice.as_bytes(), true)?)?;
-        fs::rename(tmp, self.dir.join("freebird-startup.pref"))
-    }
-
-    fn voice_startup(&self, legacy: bool) -> bool {
-        let path = self.dir.join("freebird-startup.pref");
-        match fs::read(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => legacy,
-            Ok(bytes) => protect(&bytes, false).is_ok_and(|v| v.as_slice() == b"local-chat:on"),
-            _ => false,
-        }
-    }
-
     pub fn open(folder: &Path) -> io::Result<(Self, Library)> {
         fs::create_dir_all(folder)?;
         let guard = File::options()
@@ -182,13 +160,8 @@ impl Vault {
         let path = folder.join("library.vault");
         let library = if path.try_exists()? {
             let bytes = protect(&fs::read(path)?, false)?;
-            let mut data: Library = serde_json::from_slice(&bytes)?;
-            data.free_voice = this.voice_startup(data.free_voice);
-            data
+            serde_json::from_slice(&bytes)?
         } else {
-            if folder.join("freebird-startup.pref").exists() {
-                this.set_voice_startup(false)?;
-            }
             Library {
                 model: 1,
                 ..Default::default()
@@ -211,26 +184,10 @@ impl Vault {
 mod tests {
     use super::*;
     #[test]
-    fn startup_preference_is_profile_scoped_and_fails_closed() {
-        let path = std::env::temp_dir().join(format!("emancipated-optin-{}", std::process::id()));
-        let (v, mut data) = Vault::open(&path).unwrap();
-        assert!(!data.free_voice && Vault::in_use(&path));
-        v.save(&data).unwrap();
-        v.set_voice_startup(true).unwrap();
-        drop(v);
-        assert!(!Vault::in_use(&path));
-        let (v, loaded) = Vault::open(&path).unwrap();
-        assert!(loaded.free_voice);
-        data.free_voice = true;
-        v.save(&data).unwrap();
-        v.set_voice_startup(false).unwrap();
-        drop(v);
-        let (v, loaded) = Vault::open(&path).unwrap();
-        assert!(!loaded.free_voice);
-        fs::write(path.join("freebird-startup.pref"), b"local-chat:on").unwrap();
-        drop(v);
-        assert!(!Vault::open(&path).unwrap().1.free_voice);
-        fs::remove_dir_all(path).unwrap();
+    fn old_local_voice_consent_is_not_consent_for_a_plan() {
+        let old = r#"{"chats":[],"memory":"","model":0,"effort":0,"free_voice":true,"free_personal":true,"examples":"a => b"}"#;
+        let l: Library = serde_json::from_str(old).unwrap();
+        assert!(!l.free_listen && !l.share_examples && l.examples == "a => b");
     }
     #[test]
     fn encrypted_atomic_roundtrip() {
@@ -243,10 +200,9 @@ mod tests {
         l.brave_alias = true;
         assert!(!l.hide_studio);
         l.hide_studio = true;
-        l.free_voice = true;
-        l.voice_chat_file = Some("fixture.gguf".into());
+        l.free_listen = true;
         l.examples = "garden => prefer blue".into();
-        l.free_personal = true;
+        l.share_examples = true;
         l.chats.push(Chat {
             title: "Sample".into(),
             turns: vec![Turn {
@@ -262,9 +218,9 @@ mod tests {
         assert!(!bytes.windows(8).any(|w| w == b"pasivity"));
         let (v, mut restored) = Vault::open(&path).unwrap();
         assert_eq!(restored.memory, "secret sample");
-        assert!(restored.brave_alias && restored.free_personal);
+        assert!(restored.brave_alias && restored.share_examples);
         assert!(restored.hide_studio);
-        assert!(restored.free_voice && restored.voice_chat_file.as_deref() == Some("fixture.gguf"));
+        assert!(restored.free_listen);
         assert_eq!(
             crate::voice::correct("pasivity", &restored.vocabulary, false),
             "Passivity"

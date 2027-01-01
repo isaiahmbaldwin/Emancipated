@@ -6,7 +6,7 @@ use emancipated::catalog::{self, Catalog, CustomModel, MODELS, Source, Template}
 use emancipated::cloud::{PLAN, plan};
 use emancipated::desktop;
 use emancipated::engine::{self, Event as Reply, Job, Spec, Step, Tools, Turn, cap};
-use emancipated::freebird::{self, Brain, CLOUD, LOCAL};
+use emancipated::freebird::{self, Brain, CLOUD};
 use emancipated::learned::Learned;
 use emancipated::project::{self, Project};
 use emancipated::style::{self, *};
@@ -59,7 +59,6 @@ enum Pick {
 }
 // Freebird turns the window into a small bar above the other apps.
 struct Free {
-    talk: Option<talk::Talk>,
     proposal: Option<&'static str>,
     session: freebird::Session,
     status: String,
@@ -110,7 +109,6 @@ mod reader;
 mod shots;
 mod streams;
 mod studio;
-mod talk;
 struct App {
     notebook_editor: agent_notes::Editor,
     settings_tab: usize,
@@ -222,7 +220,6 @@ impl App {
         app.catalog.folder = folder;
         app.catalog.refresh();
 
-        app.pin_voice_model();
         if !std::mem::replace(&mut app.data.welcomed, true) {
             // On the very first start there is nothing to talk to yet.
             if app.data.chats.is_empty() {
@@ -876,8 +873,6 @@ impl App {
     fn toggle_mic(&mut self, ctx: &Context) {
         if let Some(m) = &self.mic {
             m.finish();
-        } else if self.free.as_ref().is_some_and(|f| f.talk.is_some()) {
-            self.start_chat_microphone(ctx);
         } else if !Voice::installed(&self.root) {
             self.notice = "Voice files are missing. Reinstall the app.".into();
         } else if self.catalog.speech_ready() {
@@ -904,10 +899,7 @@ impl App {
             return;
         }
         let corrected = voice::correct(&t, &self.data.vocabulary, false);
-        if self.free.as_ref().is_some_and(|f| f.talk.is_some()) {
-            if !voice::ambient(&t) {
-                self.send_talk(&corrected);
-            }
+        if voice::ambient(&t) {
             return;
         }
         if let Some(name) = voice::app_proposal(&t, self.data.brave_alias)
@@ -916,18 +908,17 @@ impl App {
             self.mic = None;
             f.proposal = Some(name);
             f.status = "Review".into();
-        } else if corrected != t
-            || words
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|w| matches!(w, "open" | "launch" | "start" | "brace" | "brave"))
+        } else if words
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == "brace")
         {
             self.mic = None;
-            // Never insert unconfirmed speech into a draft or dispatch it as an action.
+            // Often a misheard "Brave", so never acted on.
             self.notice = "Mic off · Please rephrase or type your request.".into();
             #[cfg(not(test))]
             desktop::note(&self.notice);
         } else {
-            self.tell_freebird(&t);
+            self.tell_freebird(&corrected);
         }
     }
     // Speech for the message box, or for Freebird, which works on it in order.
@@ -1086,12 +1077,6 @@ impl App {
                 shift(&mut t.model);
             }
             shift(&mut self.model);
-            if self.data.brain > LOCAL + i {
-                self.data.brain -= 1;
-            }
-        }
-        if self.data.brain == LOCAL + i {
-            self.data.brain = 0;
         }
         self.catalog.remove(file);
         self.store();
@@ -1265,13 +1250,6 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
     }
-    // Where Freebird's brain comes from, by its number in the library.
-    fn brain_name(&self, i: usize) -> String {
-        match i.checked_sub(LOCAL) {
-            Some(m) => self.model_name(m.min(self.model_count() - 1)),
-            None => CLOUD[i.min(CLOUD.len() - 1)].name.into(),
-        }
-    }
     fn open_freebird(&mut self, ctx: &Context) {
         if self.studio.is_some() || self.free.is_some() {
             return;
@@ -1284,27 +1262,52 @@ impl App {
             self.notice = "Freebird is off in Incognito. Leave it first.".into();
             return;
         }
-        self.desktop_mic_once = false;
-        if self.data.free_voice && self.chat_blocker().is_none() {
+        self.desktop_mic_once = self.data.free_listen;
+        self.find_clouds();
+        if self.data.free_listen && self.freebird_target().is_some() {
             self.begin_freebird(ctx);
             return;
         }
-        self.find_clouds();
+        // A profile that ran Freebird on a local model starts on a plan it has.
+        if self.data.brain >= CLOUD.len() {
+            self.data.brain = (0..CLOUD.len())
+                .find(|&i| self.model_ready(PLAN + i))
+                .unwrap_or(0);
+        }
         self.inner = false;
         self.dialog = Some(Dialog::Freebird);
     }
-    // Never use a saved desktop provider as a fallback for a missing voice model.
+    // Only the chosen model. Another company never gets the screen in its place.
     fn freebird_target(&self) -> Option<usize> {
-        if self.data.free_voice {
-            return self.voice_model().map(|i| LOCAL + i);
-        }
         let i = self.data.brain;
-        match i.checked_sub(LOCAL) {
-            Some(m) => (m < self.model_count() && self.model_ready(m)).then_some(i),
-            None => CLOUD
-                .get(i)
-                .filter(|_| self.model_ready(PLAN + i))
-                .map(|_| i),
+        (i < CLOUD.len() && self.model_ready(PLAN + i)).then_some(i)
+    }
+    fn freebird_session(&self, ctx: &Context, which: usize) -> freebird::Session {
+        let wake = ctx.clone();
+        let mut reviewed = Learned::default();
+        if self.data.share_examples {
+            for line in self.data.examples.lines() {
+                reviewed.note(line, false, 0);
+            }
+        }
+        freebird::Session::reviewed(
+            move || Brain::freebird(&CLOUD[which]),
+            Arc::new(std::sync::Mutex::new(reviewed)),
+            false,
+            move || wake.request_repaint(),
+        )
+    }
+    // The next task goes to the new model. It starts without the earlier ones.
+    fn switch_freebird(&mut self, ctx: &Context, which: usize) {
+        if which == self.data.brain || !self.model_ready(PLAN + which) {
+            return;
+        }
+        self.data.brain = which;
+        self.save();
+        let session = self.freebird_session(ctx, which);
+        if let Some(f) = self.free.as_mut() {
+            f.session = session;
+            f.status.clear();
         }
     }
     fn begin_freebird(&mut self, ctx: &Context) {
@@ -1312,41 +1315,14 @@ impl App {
             return;
         }
         let Some(which) = self.freebird_target() else {
-            self.notice = "Choose an available model for this mode.".into();
+            self.notice = "Connect a Claude or ChatGPT plan to use Freebird.".into();
             return;
         };
         self.stop_voice();
         self.dialog = None;
         self.notice.clear();
         let draft = std::mem::take(&mut self.input);
-        let make: Box<dyn Fn() -> Result<Brain, String> + Send> = match which.checked_sub(LOCAL) {
-            None => Box::new(move || Brain::freebird(&CLOUD[which])),
-            Some(i) => {
-                let tx = self.tx.clone();
-                let (name, file) = (self.spec(i).name, self.spec(i).file);
-                let (template, budget) = (self.spec(i).template, self.spec(i).budget);
-                Box::new(move || {
-                    let (name, file) = (name.clone(), file.clone());
-                    Ok(Brain::local(engine::direct(tx.clone(), move || Spec {
-                        name: name.clone(),
-                        file: file.clone(),
-                        template,
-                        budget,
-                    })))
-                })
-            }
-        };
-        let wake = ctx.clone();
-        let mut reviewed = Learned::default();
-        if which >= LOCAL && self.data.free_personal {
-            for line in self.data.examples.lines() {
-                reviewed.note(line, true, 0);
-            }
-        }
-        let learned = Arc::new(std::sync::Mutex::new(reviewed));
-        let session = freebird::Session::reviewed(make, learned, which >= LOCAL, move || {
-            wake.request_repaint()
-        });
+        let session = self.freebird_session(ctx, which);
         let (old, screen) = ctx.input(|i| {
             let v = i.viewport();
             (
@@ -1355,24 +1331,7 @@ impl App {
             )
         });
         desktop::light_cards(self.data.light);
-        let chat = self.data.free_voice;
-        if chat {
-            let _ = self.tx.send(Job {
-                route: None,
-                turns: vec![],
-                call: false,
-                keep: false,
-                memory: String::new(),
-                aside: String::new(),
-                spec: self.spec(which - LOCAL),
-                stop: Default::default(),
-                tools: None,
-                direct: None,
-                cloud: None,
-            });
-        }
         self.free = Some(Free {
-            talk: chat.then(talk::Talk::default),
             proposal: None,
             session,
             status: String::new(),
@@ -1386,12 +1345,10 @@ impl App {
             original_small: bird::small(self.owner),
         });
         let desktop_mic = std::mem::take(&mut self.desktop_mic_once);
-        if chat {
-            self.start_chat_microphone(ctx);
-        } else if desktop_mic {
+        if desktop_mic {
             self.toggle_mic(ctx);
         }
-        self.focus = !chat;
+        self.focus = true;
         for c in [
             ViewportCommand::Maximized(false),
             ViewportCommand::Title("Freebird · Emancipated".into()),
@@ -1446,21 +1403,9 @@ impl App {
         let word = task.trim_end_matches(['.', '!']).to_lowercase();
         if ["stop", "cancel", "stop it"].contains(&word.as_str()) {
             free.proposal = None;
-            if let Some(talk) = free.talk.as_mut() {
-                talk.cancel();
-                free.busy = false;
-                free.status.clear();
-                desktop::clear();
-                if let Some(m) = &self.mic {
-                    m.mute(false);
-                }
-            } else if free.busy {
+            if free.busy {
                 free.session.stop();
             }
-            return;
-        }
-        if free.talk.is_some() {
-            self.send_talk(task);
             return;
         }
         free.session.tell(task, free.busy);
@@ -1505,12 +1450,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let r = ui.max_rect();
         let p = ui.painter().clone();
-        let voice_index = self
-            .free
-            .as_ref()
-            .filter(|f| f.talk.is_some())
-            .and_then(|_| self.voice_model());
-        let name = self.brain_name(voice_index.map_or(self.data.brain, |i| LOCAL + i));
+        let name = CLOUD[self.data.brain.min(CLOUD.len() - 1)].name;
         let free = self.free.as_mut().unwrap();
         let scale = ctx.pixels_per_point();
         let pixels = [
@@ -1524,14 +1464,10 @@ impl App {
 
         let (busy, asking) = (free.busy, free.asking);
         let proposal = free.proposal;
-        let chat = free.talk.is_some();
-        let local = chat || self.data.brain >= LOCAL;
         let tint = c.accent;
         let mic = self.mic.is_some();
         let status = if asking {
             "Approval"
-        } else if mic && busy && chat {
-            "Muted during reply"
         } else if mic && busy {
             "Mic on · Busy"
         } else if mic {
@@ -1560,7 +1496,6 @@ impl App {
             if close.has_focus() { tint } else { c.dim },
         );
         let center = pos2(r.center().x, r.top() + 19.);
-        let provider = if local { "Local" } else { "Cloud" };
         let brain = ui
             .interact(
                 Rect::from_center_size(center, vec2(38., 38.)),
@@ -1569,13 +1504,13 @@ impl App {
             )
             .on_hover_cursor(CursorIcon::Grab)
             .on_hover_text(format!(
-                "Freebird · {provider} · {name} · Drag to move or click to end and change model"
+                "Freebird · {name} · Drag to move, or click to end and open setup"
             ));
         brain.widget_info(|| {
             WidgetInfo::labeled(
                 WidgetType::Button,
                 true,
-                "Freebird · End session and change model",
+                "Freebird · End session and open setup",
             )
         });
         if brain.drag_started() {
@@ -1602,41 +1537,59 @@ impl App {
         bird::mark(&p, center, 24., tint);
         if !asking && proposal.is_none() {
             let area = rect(r.left() + 7., y - 16., 72., 32.);
-            let state = if mic && busy && chat {
-                "Muted"
-            } else if mic
+            let state = if mic
                 && self
                     .mic
                     .as_ref()
                     .is_some_and(|m| m.state() == State::Loading)
             {
                 "Starting"
-            } else if mic {
-                "Mic on"
-            } else if chat {
-                "Mic off"
             } else if busy {
                 "Busy"
-            } else if free.status.is_empty() && !local {
-                "Cloud"
+            } else if free.status.is_empty() {
+                name.rsplit(' ').next().unwrap()
             } else {
                 status
             };
             p.circle_filled(
                 area.left_center() + vec2(8., 0.),
                 3.,
-                if mic && !(chat && busy) { c.down } else { tint },
+                if mic { c.down } else { tint },
             );
             ink_text(
                 &p.with_clip_rect(area),
                 area.left_center() + vec2(16., 0.),
                 Align2::LEFT_CENTER,
-                brief(state, 8),
+                brief(state, 7),
                 ui_font(12.),
                 c.ink,
             );
-            ui.interact(area, ui.id().with("state"), Sense::hover())
-                .on_hover_text(format!("{provider} · {name} · {status}"));
+            if !busy {
+                let x = area.right() - 6.;
+                p.add(Shape::line(
+                    vec![pos2(x - 4., y - 2.), pos2(x, y + 2.), pos2(x + 4., y - 2.)],
+                    Stroke::new(1.5_f32, c.dim),
+                ));
+            }
+            let pick = mouse(ui, "free-model", area)
+                .on_hover_text(format!("{name} · {status} · Click to change model"));
+            pick.widget_info(|| {
+                WidgetInfo::labeled(WidgetType::ComboBox, !busy, format!("Model: {name}"))
+            });
+            if pick.has_focus() {
+                p.rect_stroke(area, 12, Stroke::new(1.5_f32, tint), StrokeKind::Inside);
+            }
+            if pick.clicked() && !busy {
+                let rows: Vec<_> = CLOUD
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (b.name, b.claude, self.model_ready(PLAN + i)))
+                    .collect();
+                if let Some(i) = bird::choose(self.owner, &rows, self.data.brain) {
+                    self.switch_freebird(&ctx, i);
+                }
+                return;
+            }
         }
         let escape = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         if close.clicked() || brain.clicked() || escape && !busy && !mic && proposal.is_none() {
@@ -1693,12 +1646,7 @@ impl App {
             if f.proposal.take().is_some() {
                 f.status.clear();
             }
-            if let Some(talk) = f.talk.as_mut() {
-                talk.cancel();
-                f.busy = false;
-                f.status.clear();
-                desktop::clear();
-            } else if busy {
+            if busy {
                 f.session.stop();
                 if asking {
                     f.session.answer(Approval::No);
@@ -1797,8 +1745,6 @@ impl App {
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         let hint = if !self.notice.is_empty() {
             self.notice.as_str()
-        } else if chat {
-            "Type a message"
         } else if busy {
             "Add a follow-up…"
         } else {
@@ -1839,7 +1785,7 @@ impl App {
             "Send task"
         });
         hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Send Freebird task"));
-        let can_send = !(chat && busy) && !self.input.trim().is_empty();
+        let can_send = !self.input.trim().is_empty();
         round_action(&p, &hit, Glyph::Send, can_send, c);
         if can_send && (hit.clicked() || enter) {
             let task = std::mem::take(&mut self.input);
@@ -1880,54 +1826,43 @@ impl App {
             ui.label(text(note, 13., c.accent));
         }
     }
+    fn listen_setting(&mut self, ui: &mut Ui, c: Palette) {
+        if preference(
+            ui,
+            &mut self.data.free_listen,
+            "Listen every time I open Freebird",
+            c,
+        ) {
+            self.desktop_mic_once = self.data.free_listen;
+            self.store();
+        }
+        ui.label(text("Freebird then opens straight away with the model you picked. Speech becomes text on this PC, and each finished phrase goes to that model as a task. Nearby voices can set it off.", 13., c.dim));
+    }
     fn freebird_setup(&mut self, ui: &mut Ui, c: Palette) {
+        for (claude, plan) in [(true, "Claude plan"), (false, "ChatGPT plan")] {
+            ui.label(text(plan, 15., c.ink).font(ui_font(15.)));
+            for (i, b) in CLOUD.iter().enumerate().filter(|(_, b)| b.claude == claude) {
+                let ready = self.model_ready(PLAN + i);
+                let detail = if ready { b.detail } else { missing(claude) };
+                if option(ui, ready && self.data.brain == i, b.name, detail, c) {
+                    if ready {
+                        self.data.brain = i;
+                        self.save();
+                    } else {
+                        self.dialog = Some(Dialog::Connect);
+                    }
+                }
+            }
+            ui.add_space(4.);
+        }
+        ui.label(text("Freebird can see your screen, use apps, edit files and run commands. The model you pick receives screen images and requests through your account. Close private windows first.", 14., c.dim));
+        preference(ui, &mut self.desktop_mic_once, "Listen this time", c);
+        self.listen_setting(ui, c);
         if ui
             .add(Button::new("Window reader  ·  Local only").corner_radius(16))
             .clicked()
         {
             self.dialog = Some(Dialog::Reader);
-        }
-        self.hands_free_setting(ui, c);
-        if self.data.free_voice {
-            ui.label(text(
-                "Desktop mode is paused. Turn hands-free chat off to use Claude, GPT or another desktop model.",
-                14.,
-                c.dim,
-            ));
-            return;
-        }
-        ui.add_space(5.);
-        let selected = self.freebird_target().map_or_else(
-            || "Choose an available model".to_owned(),
-            |i| self.brain_name(i),
-        );
-        ui.label(text(format!("Desktop mode · {selected}"), 15., c.accent));
-        preference(
-            ui,
-            &mut self.desktop_mic_once,
-            "Desktop microphone this time only (not hands-free chat)",
-            c,
-        );
-        ui.label(text("Freebird can see your screen, use apps, edit files and run commands. Stop cancels the task and microphone.", 14., c.dim));
-        ui.label(text("Claude and GPT receive screen images and requests through your account. Close private windows first. Sign-in, access and plan limits are checked by the provider.", 13., c.dim));
-        for (i, b) in CLOUD.iter().enumerate() {
-            let ready = self.model_ready(PLAN + i);
-            let detail = if ready { b.detail } else { missing(b.claude) };
-            if option(ui, self.data.brain == i, b.name, detail, c) && ready {
-                self.data.brain = i;
-                self.save();
-            }
-        }
-        for i in 0..self.model_count() {
-            // Models that always think first are too slow for this.
-            if self.model_ready(i) && self.model_acts(i) && self.spec(i).budget[0] == 0 {
-                let name = self.model_name(i);
-                let detail = "On this PC · private · simple tasks only, makes more mistakes";
-                if option(ui, self.data.brain == LOCAL + i, &name, detail, c) {
-                    self.data.brain = LOCAL + i;
-                    self.save();
-                }
-            }
         }
         ui.add_space(4.);
         let skills = self.data.learned.skills.len();
@@ -2612,12 +2547,11 @@ impl App {
         let c = self.pal();
         let ctx = ui.ctx().clone();
         let p = ui.painter().clone();
-        let talk = self.free.as_ref().is_some_and(|f| f.talk.is_some());
-        let label = if talk {
+        let label = if self.free.is_some() {
             if self.mic.is_some() {
                 "Stop microphone now"
             } else {
-                "Listen and send completed phrases to local chat"
+                "Listen and send each finished phrase to Freebird"
             }
         } else if self.mic.is_some() {
             "Stop dictating"
@@ -2655,11 +2589,7 @@ impl App {
         if resp.clicked() {
             if self.free.is_some() && self.mic.is_some() {
                 self.stop_voice();
-            } else if !self
-                .free
-                .as_ref()
-                .is_some_and(|f| f.talk.is_some() && f.busy)
-            {
+            } else {
                 self.toggle_mic(&ctx);
             }
         }
@@ -3671,9 +3601,6 @@ impl App {
             welcomed: true,
             ..Default::default()
         };
-        if let Some(vault) = &self.vault {
-            let _ = vault.set_voice_startup(false);
-        }
         self.store();
         // The model may still have the last conversation in its memory.
         let _ = self.tx.send(Job {
@@ -3706,7 +3633,7 @@ impl App {
         let skills = &mut self.data.learned.skills;
         ui.label(text(
             match skills.is_empty() {
-                true => "No saved skills. Add local Freebird examples in Voice settings.",
+                true => "No saved skills. Add Freebird examples in Voice settings.",
                 false => "Previously saved skills. Freebird no longer replays these automatically.",
             },
             13.,
@@ -3952,7 +3879,7 @@ self.connections(ui,c);}
                     if self.private.is_none() && self.studio.is_none(){
                         ui.label(text("Freebird",18.,c.ink).font(title(18.)));
                         ui.add_space(4.);
-                        self.hands_free_setting(ui,c);
+                        self.listen_setting(ui,c);
                         ui.add_space(9.);
                         ui.separator();
                         ui.label(text("Speech corrections",15.,c.ink).font(ui_font(15.)));
@@ -3968,14 +3895,14 @@ self.connections(ui,c);}
                                 ui.label(text(format!("{} → {shown} → {spoken}",heard.trim()),13.,c.accent));
                             }
                         }
-                        ui.add_space(4.);ui.label(text("Local examples · topic => preference or successful steps",14.,c.ink).font(ui_font(14.)));
+                        ui.add_space(4.);ui.label(text("Examples · topic => preference or successful steps",14.,c.ink).font(ui_font(14.)));
                         ui.add(field(&mut self.example_edit,"One reviewed example per line. Avoid secrets.",2,c).char_limit(2000));
                         ui.horizontal(|ui|{
                             if ui.button("Save changes").clicked(){self.data.vocabulary=self.dict_edit.clone();self.data.examples=self.example_edit.clone();self.store();}
                             if ui.button("Clear vocabulary and examples").clicked(){self.dict_edit.clear();self.example_edit.clear();self.data.vocabulary.clear();self.data.brave_alias=false;self.data.examples.clear();self.store();}
                         });
-                        let enabled=&mut self.data.free_personal;
-                        if preference(ui,enabled,"Use reviewed examples in local Freebird",c){self.store();}
+                        let enabled=&mut self.data.share_examples;
+                        if preference(ui,enabled,"Use these examples in Freebird. They go to the model you picked",c){self.store();}
                     }
                     ui.add_space(4.);
                     ui.add_space(5.);ui.label(text("Calls",15.,c.ink).font(ui_font(15.)));
@@ -3996,7 +3923,7 @@ self.connections(ui,c);}
                     ui.label(text("8,192 tokens per request. Older exchanges are omitted when necessary. The model unloads after 3 minutes idle.",14.,c.dim));
                     self.erase_button(ui,c);
 }
-              _=>{ui.label(text("Help",18.,c.ink).font(title(18.)));ui.label("Hold Alt to see shortcuts. Alt+B opens Freebird. With hands-free chat enabled, it starts the microphone immediately."); if !self.data.hide_studio {ui.label("Open Studio from the sidebar. Install the optional local runtime, then choose Image or Video. Export to keep a preview.");} guide(ui,c);}
+              _=>{ui.label(text("Help",18.,c.ink).font(title(18.)));ui.label("Hold Alt to see shortcuts. Alt+B opens Freebird. Settings → Voice can make it listen as soon as it opens."); if !self.data.hide_studio {ui.label("Open Studio from the sidebar. Install the optional local runtime, then choose Image or Video. Export to keep a preview.");} guide(ui,c);}
              });
             });
         });
@@ -4087,8 +4014,7 @@ self.connections(ui,c);}
             ui.add_space(6.);
             ui.horizontal(|ui|{
                 if d==Dialog::Settings{ui.add_space((ui.available_width()-84.).max(0.));}
-                let can_start=d!=Dialog::Freebird || (self.freebird_target().is_some() && (!self.data.free_voice || self.chat_blocker().is_none()));
-                let action=if d==Dialog::Freebird && self.data.free_voice {"Start local voice chat"}else{action};
+                let can_start=d!=Dialog::Freebird || (self.freebird_target().is_some());
                 let action_hit=ui.add_enabled(can_start, Button::new(text(action,13.,c.page).font(ui_font(13.))).corner_radius(18).fill(if matches!(d,Dialog::Delete|Dialog::Remove(_)|Dialog::DropProject(_)|Dialog::Erase){c.down}else{c.ink}).min_size(vec2(80.,38.)));
                 if action_hit.clicked(){
                     match d {
@@ -4796,7 +4722,6 @@ impl eframe::App for App {
         if self.free.is_some() && ctx.input(|i| i.viewport().minimized == Some(true)) {
             self.stop_voice();
         }
-        self.poll_talk(ctx);
         self.tick_freebird();
         if self.dialog.is_none() && self.free.is_none() && free_shortcut(ctx) {
             self.open_freebird(ctx);
@@ -5139,8 +5064,8 @@ mod privacy {
             mpsc::channel().1,
         );
         app.input = "keep the chat draft".into();
-        app.data.brain = LOCAL + 1;
-        app.catalog.ready[1] = true;
+        // Saved by a version that ran Freebird on a local model.
+        app.data.brain = 1001;
         let screen = rect(0., 0., 1170., 780.);
         let click = |pos: Pos2, pressed: bool| {
             vec![
@@ -5183,6 +5108,9 @@ mod privacy {
             draw(&mut app, click(pos2(84., 161.), pressed));
         }
         assert!(app.dialog == Some(Dialog::Freebird) && app.free.is_none());
+        assert!(app.data.brain < CLOUD.len());
+        app.data.brain = 1;
+        app.clouds = [true, true];
         for _ in 0..12 {
             draw(&mut app, vec![]);
         }
@@ -5209,9 +5137,16 @@ mod privacy {
         for busy in [false, true] {
             app.free.as_mut().unwrap().busy = busy;
             let out = draw(&mut app, vec![]);
-            assert!(out.shapes.iter().any(|s|matches!(&s.shape,Shape::Text(t) if t.galley.text()==if busy{"Stop"}else{"Ready"})));
+            assert!(out.shapes.iter().any(|s|matches!(&s.shape,Shape::Text(t) if t.galley.text()==if busy{"Stop"}else{"Sonnet"})));
         }
         app.free.as_mut().unwrap().busy = false;
+        app.switch_freebird(&ctx, 4);
+        assert_eq!(app.freebird_target(), Some(4));
+        app.clouds = [true, false];
+        // Neither a missing plan nor its stand-in gets picked.
+        assert_eq!(app.freebird_target(), None);
+        app.switch_freebird(&ctx, 3);
+        assert_eq!(app.data.brain, 4);
         app.data.brave_alias = true;
         app.spoken_task("Open brace.".into());
         assert_eq!(app.free.as_ref().unwrap().proposal, Some("Brave"));
@@ -5235,9 +5170,14 @@ mod privacy {
         assert_eq!(app.free.as_ref().unwrap().proposal, Some("Calculator"));
         app.spoken_task("Cancel.".into());
         assert!(app.free.as_ref().unwrap().proposal.is_none());
-        app.spoken_task("Do not open Brave.".into());
-        assert!(app.input.is_empty());
+        // A spoken request to open something reaches the model. This one connects to nothing.
+        app.free.as_mut().unwrap().session =
+            freebird::Session::reviewed(|| Err("off".into()), Default::default(), false, || {});
+        app.spoken_task("Um.".into());
         assert!(!app.free.as_ref().unwrap().busy);
+        app.spoken_task("Open the folder with my blue garden lists.".into());
+        assert!(app.input.is_empty() && app.free.as_ref().unwrap().busy);
+        app.free.as_mut().unwrap().busy = false;
         app.input = "session only".into();
         for pressed in [false, true, false] {
             draw(&mut app, click(pos2(BAR.x - 21., BAR.y - 22.), pressed));

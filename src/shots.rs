@@ -348,9 +348,12 @@ fn readme_pictures() {
     s.app.studio = None;
 
     // Freebird's bar as it looks at work. The desktop behind it is drawn by docs/readme_pictures.py.
-    s.app.data.brain = LOCAL + 1;
+    s.app.data.brain = 1;
+    s.app.clouds = [true, true];
+    s.app.dialog = Some(Dialog::Freebird);
+    s.window("freebird-setup");
+    s.app.dialog = None;
     s.app.free = Some(Free {
-        talk: None,
         proposal: None,
         session: freebird::Session::begin(
             || Err("off".into()),

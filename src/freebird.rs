@@ -29,14 +29,12 @@ const MAX_LOOKS: usize = 80;
 const IMAGE: i32 = 1568;
 
 /// What can run Freebird. The library stores the index, so only append.
-/// `LOCAL` plus a place in the model list means a model on this PC.
 pub struct Cloud {
     pub name: &'static str,
     pub detail: &'static str,
     pub claude: bool,
     model: &'static str,
 }
-pub const LOCAL: usize = 1000;
 pub const CLOUD: [Cloud; 5] = [
     Cloud {
         name: "Claude Haiku",
@@ -1236,6 +1234,7 @@ impl Session {
                         }
                         Err(e) => {
                             brain = Err(e.clone());
+                            desktop::draw(Draw::Note, (0, 0), (0, 0), &e);
                             send(Event::Error(e));
                             continue;
                         }
@@ -1684,6 +1683,32 @@ mod tests {
         );
         println!("{:6} {r:?}", at());
         r.unwrap();
+    }
+    /// A short text reply from every plan model. No picture, and nothing acts on it.
+    #[test]
+    #[ignore = "Uses a little of the signed-in Claude and ChatGPT plans"]
+    fn plan_models_answer() {
+        let asked: Vec<_> = (0..CLOUD.len())
+            .map(|i| {
+                std::thread::spawn(move || {
+                    let begun = Instant::now();
+                    let mut said = String::new();
+                    let r =
+                        Brain::cloud(&CLOUD[i], "Reply with one word.", "low").and_then(|mut b| {
+                            b.turn(
+                                "What color is a lemon?",
+                                None,
+                                &AtomicBool::new(false),
+                                &mut |t| said.push_str(t),
+                            )
+                        });
+                    println!("{}: {r:?} {said} {:.1?}", CLOUD[i].name, begun.elapsed());
+                    r.is_ok() && said.to_lowercase().contains("yellow")
+                })
+            })
+            .collect();
+        let ok: Vec<_> = asked.into_iter().map(|t| t.join().unwrap()).collect();
+        assert!(ok.iter().all(|&x| x), "{ok:?}");
     }
     #[test]
     fn encodes_pictures() {

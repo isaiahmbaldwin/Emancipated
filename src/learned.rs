@@ -131,9 +131,6 @@ impl Learned {
     // A reviewed Freebird session has no executable skills. Recompute relevant
     // preferences every turn, so a new topic does not depend on the first prompt.
     pub fn reviewed_context(&self, task: &str, local: bool) -> String {
-        if !local {
-            return String::new();
-        }
         let tokens = words(task);
         if tokens.first().is_some_and(|s| {
             matches!(
@@ -145,7 +142,7 @@ impl Learned {
         }
         let mut picked = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for n in self.facts(true, 0).into_iter().rev() {
+        for n in self.facts(local, 0).into_iter().rev() {
             if let Some((topic, _)) = n.split_once("=>") {
                 let topic = words(topic);
                 if !topic.iter().any(|w| tokens.contains(w)) || !seen.insert(topic) {

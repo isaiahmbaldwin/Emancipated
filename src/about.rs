@@ -33,7 +33,7 @@ pub const GUIDE: [(&str, &str); 14] = [
     ),
     (
         "FREEBIRD",
-        "Open **Freebird** from the sidebar or press **Alt+B** while Emancipated has focus. Hold Alt to see keyboard shortcuts. Choose a model and click **Start session** to open the floating bar. The microphone starts off.\n\nType a task and press Enter or click the arrow. Clicking the microphone starts local recognition and can submit spoken tasks. Freebird can use the mouse, keyboard, apps, files and commands. Watch each action. Confirmation stays on, but risky actions can be missed.\n\nDrag the status line to move the bar. Click Stop to cancel work, or close the bar to end the session and return to your draft. The bird returns to model selection. Settings → Voice manages reviewed local examples and corrections.\n\nChoose what runs it. **Claude** and **ChatGPT** use the plans you are signed in to on this PC, count toward their limits, and receive pictures of your screen. **Local models** keep everything here but only manage simple tasks. It cannot control apps running as administrator or Windows permission screens.",
+        "Open **Freebird** from the sidebar or press **Alt+B** while Emancipated has focus. Hold Alt to see keyboard shortcuts. Choose a model and click **Start session** to open the floating bar. The microphone starts off.\n\nType a task and press Enter or click the arrow. Clicking the microphone starts local recognition and can submit spoken tasks. Freebird can use the mouse, keyboard, apps, files and commands. Watch each action. Confirmation stays on, but risky actions can be missed.\n\nDrag the status line to move the bar. Click Stop to cancel work, or close the bar to end the session and return to your draft. The bird returns to model selection. Settings → Voice manages reviewed examples and corrections.\n\nChoose what runs it. **Claude** and **ChatGPT** use the plans you are signed in to on this PC, count toward their limits, and receive pictures of your screen. Click the model's name on the bar to switch. It cannot control apps running as administrator or Windows permission screens.",
     ),
     (
         "OTHER AI TOOLS",
@@ -109,7 +109,7 @@ mod tests {
     use super::*;
     #[test]
     fn helps_only_with_the_app() {
-        assert!(help("How does Freebird learn new skills?").contains("reviewed local examples"));
+        assert!(help("How does Freebird learn new skills?").contains("reviewed examples"));
         assert!(help("What is incognito for in this app?").contains("crossed-out eye"));
         assert!(help("How do tides work?").is_empty());
     }

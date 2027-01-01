@@ -53,7 +53,11 @@ Both were made in Studio on an RTX 3070 Ti with 8 GB. **Import model** adds a Z-
 
 <img src="docs/pictures/freebird.webp" width="880" alt="Freebird pointing an arrow at the Crop button of a photo app, with a short instruction card and its floating bar">
 
-Press **Alt+B** and say or type what you want. Freebird draws arrows, circles and notes on the screen, or does the task for you. Press Esc or **Stop** to end it at any time.
+Runs on your Claude or ChatGPT plan. Press **Alt+B** and say or type what you want. Freebird draws arrows, circles and notes on the screen, or does the task for you. Press Esc or **Stop** to end it at any time.
+
+<img src="docs/pictures/freebird-setup.webp" width="880" alt="The Freebird model selector with Claude Haiku, Sonnet and Opus, and GPT-6.1 Terra and GPT-6.3 Astra">
+
+Pick any model from either plan, and switch from the floating bar.
 
 ### Agent mode
 
@@ -167,19 +171,19 @@ On an RTX 3070 Ti with 8 GB, an image takes about 50 seconds and a 3-second vide
 
 ## Freebird
 
-**Hands-free local chat** is off by default. In **Settings → Voice**, choose an installed local voice model and enable **Hands-free local chat when I open Freebird**. Opening Freebird from the sidebar or pressing Alt+B then starts the microphone. The setting persists. App startup alone never starts listening. Click the bird to end the session and return to setup. Turn off hands-free chat there for desktop mode.
+Freebird runs on a model from your **Claude** or **ChatGPT** plan. Local models are not offered here, because they fail at most desktop tasks. Pick the model when you open Freebird, or click its name on the floating bar to switch at any time between tasks. A switch starts that model fresh, without the earlier tasks of the session.
 
-Hands-free chat uses local Whisper recognition at pauses, then sends each completed phrase directly to the selected local text model. No Send click is needed. No transcript is displayed in the composer. Short replies stream into the Freebird card. The microphone ignores input during the response. Tap the microphone to stop listening, use Stop or Esc to cancel, or close the pill to end the session. The last two exchanges stay in session memory for follow-up questions. No chat log, speech playback, cloud connection, screen access or desktop action is part of hands-free chat. Nearby speech can still trigger a question. Mute in shared spaces.
+**Listen every time I open Freebird** is off by default. Turn it on when you open Freebird or in **Settings → Voice**. Opening Freebird then starts a session and the microphone with the model you picked. Whisper turns speech into text on this PC, and each finished phrase goes to that model as a task. App startup alone never starts listening. Nearby voices can set off a task, so stop the microphone in shared spaces.
 
 The separate **Window reader** uses a Windows Graphics Capture frame stream for one explicitly selected window. It retains only the latest OCR result and skips duplicate frames. Pause or Stop ends capture. Only **Ask local** sends the current extracted text to a local model. No raw video is sent to the model.
 
-### Desktop mode with hands-free chat off
+### Tasks
 
 Freebird starts local Whisper recognition at a pause. “Checking speech…” means recognition is in progress. Resuming speech cancels the tentative result. A confirmation still requires your click. **Settings → Voice** can suggest Brave for “open brace”, “start brace” or “launch brace”. This switch defaults to off. While idle, exact spoken launch requests for Brave, Notepad or Calculator display a confirmation locally. Choose Open to request a standard Windows installation or Cancel to discard. A missing application produces an error. Freebird cannot start in incognito.
 
-**Freebird** in the sidebar or **Alt+B** in the focused window opens setup. Hold Alt to see shortcuts. Choose a provider and click **Start session** for a floating bar with the microphone off by default. You can opt into microphone use for that session in setup. Stop cancels the current task. Closing the bar restores your draft. Type or say a task and it works in your real apps: it looks at the screen, uses the mouse and keyboard, opens apps and sites, reads and writes files, and runs commands. Actions start as soon as the model has written each one. Keep talking while it works, and what you add is done next. It never speaks. It shows, tells and asks with arrows, circles and notes drawn on the screen.
+**Freebird** in the sidebar or **Alt+B** in the focused window opens setup. Hold Alt to see shortcuts. Choose a model and click **Start session** for the floating bar. The microphone is off unless you turn it on. Stop cancels the current task. Closing the bar restores your draft. Type or say a task and it works in your real apps: it looks at the screen, uses the mouse and keyboard, opens apps and sites, reads and writes files, and runs commands. Actions start as soon as the model has written each one. Keep talking while it works, and what you add is done next. It never speaks. It shows, tells and asks with arrows, circles and notes drawn on the screen.
 
-In **Settings → Voice**, save, edit or reset vocabulary and optional examples. A line like **pasivity | Passivity | pass iv ity** changes one exact word in dictation and adjusts read-aloud pronunciation. A corrected Freebird command waits for review. Enable reviewed examples to use **calendar => prefer week view** for relevant local tasks. Plain preference lines apply generally. Keep secrets out. Examples are hints, never permissions. Incognito skips them. There is no retraining or automatic replay.
+In **Settings → Voice**, save, edit or reset vocabulary and optional examples. A line like **pasivity | Passivity | pass iv ity** changes one exact word in dictation and adjusts read-aloud pronunciation. Turn on **Use these examples in Freebird** to send lines like **calendar => prefer week view** with matching tasks to the model you picked. Plain preference lines apply generally. Keep secrets out. Examples are hints, never permissions. Incognito skips them. There is no retraining or automatic replay.
 
 **Window Reader** is separate from **Start session**. Pick one window and start, pause or stop. [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/uwp/audio-video-camera/screen-capture) supplies a two-frame pool. Local OCR reads changed frames at 160–1600 ms intervals. Minimizing or resizing the target ends capture. Ask Local summarizes up to 4096 UTF-16 units with the selected local chat model without tools. Closing the reader discards the session.
 
@@ -189,9 +193,8 @@ Voice uses local recognition with a rolling five-second preview during longer ut
 | --- | --- | --- |
 | Claude Haiku, Sonnet or Opus | A picture after each step | Anthropic, through your own Claude Code sign-in |
 | GPT-6.1 Terra or GPT-6.3 Astra | A picture after each step | OpenAI, through your own ChatGPT app sign-in |
-| Any installed local model | The names of the controls in the active window | Nowhere |
 
-The cloud choices start the official Claude Code or Codex program already installed on this PC and use its sign-in, so usage counts toward your plan's limits. Emancipated never reads those credentials. This is meant for your own use on your own plan. Local 8B models manage short tasks such as opening an app or pressing a few buttons, and often fail longer ones.
+The cloud choices start the official Claude Code or Codex program already installed on this PC and use its sign-in, so usage counts toward your plan's limits. Emancipated never reads those credentials. This is meant for your own use on your own plan.
 
 - **Approval** is needed before commands, file writes, web tools, sending, buying, deleting, installing, or closing a window you did not ask to close. Button names and the model's own judgment decide what counts, so a risky click can be missed. Freebird keeps confirmation enabled independently of Agent settings.
 - **You come first.** Moving the mouse or typing pauses it. Esc twice within a second, STOP, or saying "stop" ends the task. Input hooks run only during a task and note the time of your input and the Esc key, never what you type.
